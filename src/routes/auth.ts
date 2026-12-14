@@ -1,0 +1,278 @@
+import { Router } from 'express';
+import crypto from 'crypto';
+import { and, eq, ilike, ne } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import { users } from '../db/schema.ts';
+import { ensureSeedData } from '../db/seed.ts';
+import { extractClientIp } from '../lib/networkGuard.ts';
+import { logPm2, recordAuditEvent } from '../lib/logger.ts';
+import {
+  createLocalSession,
+  hashPassword,
+  revokeAllUserSessions,
+  revokeLocalSession,
+  verifyPassword,
+} from '../lib/localAuth.ts';
+import {
+  createDefaultMacroGoalsForUser,
+  getAuthMode,
+  requireAuth,
+  type AuthRequest,
+} from '../middleware/auth.ts';
+
+export const authRouter = Router();
+
+authRouter.get('/config', async (_req, res) => {
+  try {
+    await ensureSeedData();
+    const admins = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.role, 'admin'), ne(users.uid, 'system-chef-snapcarb')))
+      .limit(1);
+
+    res.json({
+      authMode: getAuthMode(),
+      hasAdmin: admins.length > 0,
+      allowRegistration: process.env['ALLOW_REGISTRATION'] !== 'false',
+    });
+  } catch (error) {
+    logPm2('WARN', 'AUTH', 'Auth config check failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    res.json({
+      authMode: getAuthMode(),
+      hasAdmin: true,
+      allowRegistration: process.env['ALLOW_REGISTRATION'] !== 'false',
+    });
+  }
+});
+
+authRouter.post('/register', async (req, res) => {
+  try {
+    await ensureSeedData();
+
+    if (process.env['ALLOW_REGISTRATION'] === 'false') {
+      res.status(403).json({ error: 'Self-registration is disabled by the administrator.' });
+      return;
+    }
+
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+    const displayName = String(req.body?.displayName ?? '').trim().slice(0, 60);
+
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+    if (password.length < 8) {
+      res.status(400).json({ error: 'Password must be at least 8 characters long.' });
+      return;
+    }
+
+    const existing = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(ilike(users.email, email))
+      .limit(1);
+
+    if (existing.length > 0) {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+
+    const existingAdmins = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.role, 'admin'), ne(users.uid, 'system-chef-snapcarb')))
+      .limit(1);
+
+    const bootstrapAdminEmail = process.env['ADMIN_EMAIL']?.trim().toLowerCase();
+    const shouldBeAdmin =
+      existingAdmins.length === 0 ||
+      (bootstrapAdminEmail && email === bootstrapAdminEmail);
+
+    const passwordHash = await hashPassword(password);
+    const uid = `local_${crypto.randomUUID()}`;
+    const resolvedName = displayName || email.split('@')[0];
+
+    const [created] = await db
+      .insert(users)
+      .values({
+        uid,
+        email,
+        displayName: resolvedName,
+        passwordHash,
+        role: shouldBeAdmin ? 'admin' : 'user',
+        isActive: true,
+      })
+      .returning();
+
+    await createDefaultMacroGoalsForUser(created.id);
+
+    const ip = extractClientIp(req);
+    const ua = String(req.headers['user-agent'] ?? '');
+    const token = await createLocalSession(created.id, ip, ua);
+
+    await recordAuditEvent({
+      level: 'INFO',
+      category: 'AUTH',
+      actorEmail: created.email,
+      ipAddress: ip,
+      message: `Local PostgreSQL account registered (${created.role}): ${created.email}`,
+    });
+
+    res.status(201).json({
+      token,
+      user: {
+        id: created.id,
+        uid: created.uid,
+        email: created.email,
+        displayName: created.displayName,
+        role: created.role,
+        isActive: created.isActive,
+      },
+    });
+  } catch (error) {
+    console.error('Registration failed:', error);
+    res.status(500).json({ error: 'Unable to create account right now.' });
+  }
+});
+
+authRouter.post('/login', async (req, res) => {
+  try {
+    await ensureSeedData();
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const password = String(req.body?.password ?? '');
+    const ip = extractClientIp(req);
+
+    if (!email || !password) {
+      res.status(400).json({ error: 'Email and password are required.' });
+      return;
+    }
+
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(ilike(users.email, email))
+      .limit(1);
+
+    if (!user || !(await verifyPassword(password, user.passwordHash))) {
+      await recordAuditEvent({
+        level: 'WARN',
+        category: 'AUTH',
+        actorEmail: email,
+        ipAddress: ip,
+        message: `Failed local sign-in attempt for ${email}`,
+      });
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    if (!user.isActive) {
+      res.status(403).json({
+        error: 'Your account has been suspended by an administrator.',
+        code: 'ACCOUNT_SUSPENDED',
+      });
+      return;
+    }
+
+    await db
+      .update(users)
+      .set({ lastActiveAt: new Date() })
+      .where(eq(users.id, user.id));
+
+    const ua = String(req.headers['user-agent'] ?? '');
+    const token = await createLocalSession(user.id, ip, ua);
+
+    await recordAuditEvent({
+      level: 'INFO',
+      category: 'AUTH',
+      actorEmail: user.email,
+      ipAddress: ip,
+      message: `Local PostgreSQL sign-in succeeded: ${user.email}`,
+    });
+
+    res.json({
+      token,
+      user: {
+        id: user.id,
+        uid: user.uid,
+        email: user.email,
+        displayName: user.displayName,
+        role: user.role,
+        isActive: user.isActive,
+      },
+    });
+  } catch (error) {
+    console.error('Login failed:', error);
+    res.status(500).json({ error: 'Unable to sign in right now.' });
+  }
+});
+
+authRouter.post('/logout', async (req, res) => {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const token = authHeader.slice('Bearer '.length).trim();
+    await revokeLocalSession(token);
+  }
+  res.json({ loggedOut: true });
+});
+
+authRouter.post('/change-password', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const currentPassword = String(req.body?.currentPassword ?? '');
+    const newPassword = String(req.body?.newPassword ?? '');
+
+    if (newPassword.length < 8) {
+      res.status(400).json({ error: 'New password must be at least 8 characters long.' });
+      return;
+    }
+
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, dbUser.id))
+      .limit(1);
+
+    if (!user) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    if (user.passwordHash) {
+      const ok = await verifyPassword(currentPassword, user.passwordHash);
+      if (!ok) {
+        res.status(400).json({ error: 'Current password is incorrect.' });
+        return;
+      }
+    }
+
+    const nextHash = await hashPassword(newPassword);
+    await db
+      .update(users)
+      .set({ passwordHash: nextHash })
+      .where(eq(users.id, dbUser.id));
+
+    await revokeAllUserSessions(dbUser.id);
+    const token = await createLocalSession(
+      dbUser.id,
+      extractClientIp(req),
+      String(req.headers['user-agent'] ?? '')
+    );
+
+    await recordAuditEvent({
+      level: 'SECURITY',
+      category: 'AUTH',
+      actorEmail: dbUser.email,
+      ipAddress: extractClientIp(req),
+      message: `User changed PostgreSQL password: ${dbUser.email}`,
+    });
+
+    res.json({ updated: true, token });
+  } catch (error) {
+    console.error('Password change failed:', error);
+    res.status(500).json({ error: 'Unable to update password.' });
+  }
+});

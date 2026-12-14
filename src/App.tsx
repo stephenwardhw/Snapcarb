@@ -1,0 +1,731 @@
+import { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
+import {
+  BarChart3,
+  CalendarCheck,
+  ChefHat,
+  Globe,
+  LogOut,
+  Shield,
+  Target,
+} from 'lucide-react';
+import {
+  auth,
+  authFetch,
+  getLocalSessionToken,
+  logOut,
+  setLocalSessionToken,
+  signInWithGoogle,
+} from './lib/firebase.ts';
+import { LandingView } from './components/LandingView.tsx';
+import { DailyTrackerView } from './components/DailyTrackerView.tsx';
+import { MealsView } from './components/MealsView.tsx';
+import { CommunityView } from './components/CommunityView.tsx';
+import { AnalyticsView } from './components/AnalyticsView.tsx';
+import { GoalsView } from './components/GoalsView.tsx';
+import { AdminView } from './components/AdminView.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import type {
+  AnalyticsResponse,
+  DailyLogEntry,
+  Ingredient,
+  MacroGoals,
+  MacroTotals,
+  Meal,
+  UserProfile,
+} from './types.ts';
+
+type ActiveTab = 'today' | 'meals' | 'community' | 'analytics' | 'goals' | 'admin';
+
+function todayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export default function App() {
+  const [authReady, setAuthReady] = useState(false);
+  const [isSignedIn, setIsSignedIn] = useState(false);
+  const [authConfig, setAuthConfig] = useState<{
+    authMode: 'local' | 'hybrid';
+    hasAdmin: boolean;
+    allowRegistration: boolean;
+  }>({
+    authMode: 'local',
+    hasAdmin: true,
+    allowRegistration: true,
+  });
+  const [signingIn, setSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [networkBlockedMsg, setNetworkBlockedMsg] = useState<string | null>(null);
+
+  const [activeTab, setActiveTab] = useState<ActiveTab>('today');
+  const [selectedDate, setSelectedDate] = useState<string>(todayIso());
+
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [goals, setGoals] = useState<MacroGoals>({
+    dietMode: 'keto',
+    netCarbsGoal: 25,
+    proteinGoal: 110,
+    fatGoal: 130,
+    caloriesGoal: 1750,
+    fiberGoal: 25,
+  });
+  const [allowCommunitySharing, setAllowCommunitySharing] = useState(true);
+  const [announcement, setAnnouncement] = useState('');
+
+  const [ingredients, setIngredients] = useState<Ingredient[]>([]);
+  const [meals, setMeals] = useState<Meal[]>([]);
+  const [sharedMeals, setSharedMeals] = useState<Meal[]>([]);
+  const [dailyEntries, setDailyEntries] = useState<DailyLogEntry[]>([]);
+  const [dailyTotals, setDailyTotals] = useState<MacroTotals>({
+    calories: 0,
+    protein: 0,
+    fat: 0,
+    totalCarbs: 0,
+    fiber: 0,
+    netCarbs: 0,
+  });
+  const [logsLoading, setLogsLoading] = useState(false);
+
+  const [analyticsDays, setAnalyticsDays] = useState(14);
+  const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  const loadLogsForDate = useCallback(async (date: string) => {
+    setLogsLoading(true);
+    try {
+      const res = await authFetch(`/api/logs?date=${encodeURIComponent(date)}`);
+      if (res.ok) {
+        const data = await res.json();
+        setDailyEntries(data.entries ?? []);
+        setDailyTotals(
+          data.totals ?? {
+            calories: 0,
+            protein: 0,
+            fat: 0,
+            totalCarbs: 0,
+            fiber: 0,
+            netCarbs: 0,
+          }
+        );
+      }
+    } finally {
+      setLogsLoading(false);
+    }
+  }, []);
+
+  const loadAnalytics = useCallback(async (days: number) => {
+    setAnalyticsLoading(true);
+    try {
+      const res = await authFetch(`/api/analytics?days=${days}`);
+      if (res.ok) {
+        const data = await res.json();
+        setAnalytics(data);
+      }
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }, []);
+
+  const loadWorkspace = useCallback(async () => {
+    setAuthError(null);
+    setNetworkBlockedMsg(null);
+    const meRes = await authFetch('/api/me');
+    if (meRes.status === 403) {
+      const body = await meRes.json().catch(() => ({}));
+      if (body.code === 'NETWORK_RESTRICTED') {
+        setNetworkBlockedMsg(body.error || 'Restricted to local network and VPN.');
+      } else {
+        setAuthError(body.error || 'Access denied.');
+      }
+      return;
+    }
+    if (!meRes.ok) {
+      throw new Error('Could not initialize your account.');
+    }
+
+    const meData = await meRes.json();
+    setUserProfile(meData.user);
+    if (meData.goals) setGoals(meData.goals);
+    setAllowCommunitySharing(meData.appPolicy?.allowCommunitySharing !== false);
+    setAnnouncement(meData.appPolicy?.announcement || '');
+
+    const [ingRes, mealsRes, sharedRes] = await Promise.all([
+      authFetch('/api/ingredients'),
+      authFetch('/api/meals'),
+      authFetch('/api/meals/shared'),
+    ]);
+
+    if (ingRes.ok) setIngredients((await ingRes.json()).ingredients ?? []);
+    if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
+    if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
+
+    await Promise.all([
+      loadLogsForDate(selectedDate),
+      loadAnalytics(analyticsDays),
+    ]);
+  }, [analyticsDays, loadAnalytics, loadLogsForDate, selectedDate]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/auth/config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => {
+        if (!active) return;
+        if (cfg) setAuthConfig(cfg);
+      })
+      .catch(() => {});
+
+    const unsub = onAuthStateChanged(auth, async (fbUser) => {
+      if (!active) return;
+      if (getLocalSessionToken()) {
+        setIsSignedIn(true);
+        setAuthReady(true);
+        return;
+      }
+      if (fbUser) {
+        setIsSignedIn(true);
+        setAuthReady(true);
+        try {
+          await loadWorkspace();
+        } catch (err) {
+          setAuthError(err instanceof Error ? err.message : 'Unable to load workspace.');
+        }
+      } else {
+        setIsSignedIn(false);
+        setAuthReady(true);
+        setUserProfile(null);
+      }
+    });
+
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [loadWorkspace]);
+
+  const handleLocalLogin = async (email: string, password: string) => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Sign-in failed.');
+      }
+      setLocalSessionToken(data.token);
+      setIsSignedIn(true);
+      await loadWorkspace();
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleLocalRegister = async (
+    email: string,
+    password: string,
+    displayName: string
+  ) => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      const res = await fetch('/api/auth/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, displayName }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Account creation failed.');
+      }
+      setLocalSessionToken(data.token);
+      setAuthConfig((prev) => ({ ...prev, hasAdmin: true }));
+      setIsSignedIn(true);
+      await loadWorkspace();
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.'
+      );
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await logOut();
+    setLocalSessionToken(null);
+    setIsSignedIn(false);
+    setUserProfile(null);
+    setActiveTab('today');
+  };
+
+  const handleDateChange = async (nextDate: string) => {
+    setSelectedDate(nextDate);
+    await loadLogsForDate(nextDate);
+  };
+
+  const handleLogMeal = async (payload: Parameters<typeof DailyTrackerView>[0] extends never ? never : {
+    mealId?: number;
+    ingredientId?: number;
+    quantity?: number;
+    unit?: string;
+    entryName?: string;
+    calories?: number;
+    protein?: number;
+    fat?: number;
+    totalCarbs?: number;
+    fiber?: number;
+    servings?: number;
+    mealSlot: string;
+    logDate: string;
+    notes?: string;
+  }) => {
+    const res = await authFetch('/api/logs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Could not log food.');
+    await Promise.all([loadLogsForDate(payload.logDate), loadAnalytics(analyticsDays)]);
+  };
+
+  const handleDeleteLog = async (id: number) => {
+    const res = await authFetch(`/api/logs/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      await Promise.all([loadLogsForDate(selectedDate), loadAnalytics(analyticsDays)]);
+    }
+  };
+
+  const handleSaveMeal = async (payload: {
+    id?: number;
+    name: string;
+    description: string;
+    category: string;
+    servings: number;
+    isShared: boolean;
+    items: { ingredientId: number; quantity: number; unit: string }[];
+  }) => {
+    const isEdit = Boolean(payload.id);
+    const res = await authFetch(isEdit ? `/api/meals/${payload.id}` : '/api/meals', {
+      method: isEdit ? 'PUT' : 'POST',
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Could not save meal.');
+
+    const [mealsRes, sharedRes] = await Promise.all([
+      authFetch('/api/meals'),
+      authFetch('/api/meals/shared'),
+    ]);
+    if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
+    if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
+  };
+
+  const handleDeleteMeal = async (id: number) => {
+    const res = await authFetch(`/api/meals/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      setMeals((prev) => prev.filter((m) => m.id !== id));
+      setSharedMeals((prev) => prev.filter((m) => m.id !== id));
+    }
+  };
+
+  const handleToggleShare = async (id: number, isShared: boolean) => {
+    const res = await authFetch(`/api/meals/${id}/share`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isShared }),
+    });
+    if (res.ok) {
+      const [mealsRes, sharedRes] = await Promise.all([
+        authFetch('/api/meals'),
+        authFetch('/api/meals/shared'),
+      ]);
+      if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
+      if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
+    }
+  };
+
+  const handleCreateIngredient = async (payload: {
+    name: string;
+    category: string;
+    defaultUnit: string;
+    gramsPerUnit: number;
+    caloriesPer100g: number;
+    proteinPer100g: number;
+    fatPer100g: number;
+    totalCarbsPer100g: number;
+    fiberPer100g: number;
+  }): Promise<Ingredient> => {
+    const res = await authFetch('/api/ingredients', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Failed to add ingredient.');
+    const created: Ingredient = body.ingredient;
+    setIngredients((prev) => [...prev, created]);
+    return created;
+  };
+
+  const handleCloneMeal = async (id: number) => {
+    const res = await authFetch(`/api/meals/${id}/clone`, { method: 'POST' });
+    if (res.ok) {
+      const [mealsRes, sharedRes] = await Promise.all([
+        authFetch('/api/meals'),
+        authFetch('/api/meals/shared'),
+      ]);
+      if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
+      if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
+      setActiveTab('meals');
+    }
+  };
+
+  const handleQuickLogMeal = async (meal: Meal) => {
+    await handleLogMeal({
+      mealId: meal.id,
+      servings: 1,
+      mealSlot: ['Breakfast', 'Lunch', 'Dinner', 'Snack'].includes(meal.category)
+        ? meal.category
+        : 'Lunch',
+      logDate: selectedDate,
+    });
+    setActiveTab('today');
+  };
+
+  const handleLookupShareCode = async (code: string): Promise<Meal | null> => {
+    const res = await authFetch(`/api/meals/share-lookup/${encodeURIComponent(code)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data.meal ?? null;
+  };
+
+  const handleSaveGoals = async (nextGoals: MacroGoals) => {
+    const res = await authFetch('/api/goals', {
+      method: 'PUT',
+      body: JSON.stringify(nextGoals),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setGoals(data.goals);
+      await loadAnalytics(analyticsDays);
+    }
+  };
+
+  const handleUpdateDisplayName = async (displayName: string) => {
+    const res = await authFetch('/api/me', {
+      method: 'PATCH',
+      body: JSON.stringify({ displayName }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      setUserProfile(data.user);
+    }
+  };
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#F6FAF7] flex items-center justify-center">
+        <div className="text-sm font-medium text-[#527062]">Loading SnapCarb...</div>
+      </div>
+    );
+  }
+
+  if (!isSignedIn) {
+    return (
+      <LandingView
+        authMode={authConfig.authMode}
+        hasAdmin={authConfig.hasAdmin}
+        allowRegistration={authConfig.allowRegistration}
+        onLocalLogin={handleLocalLogin}
+        onLocalRegister={handleLocalRegister}
+        onGoogleSignIn={handleGoogleSignIn}
+        authError={authError}
+        signingIn={signingIn}
+      />
+    );
+  }
+
+  if (networkBlockedMsg) {
+    return (
+      <div className="min-h-screen bg-[#F6FAF7] flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-3xl border border-[#E2EBE4] p-8 text-center space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-[#FFF7ED] text-[#EA580C] flex items-center justify-center mx-auto">
+            <Shield className="w-6 h-6" />
+          </div>
+          <h1 className="font-display text-2xl font-bold text-[#132A20]">
+            Local Network or VPN Required
+          </h1>
+          <p className="text-sm text-[#476355]">{networkBlockedMsg}</p>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="min-h-[44px] px-5 rounded-xl bg-[#132A20] text-white text-sm font-semibold cursor-pointer"
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (!userProfile) {
+    return (
+      <div className="min-h-screen bg-[#F6FAF7] flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-3xl border border-[#E2EBE4] p-8 text-center space-y-4">
+          <p className="text-sm text-[#476355]">
+            {authError || 'Preparing your SnapCarb workspace...'}
+          </p>
+          {authError && (
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="min-h-[42px] px-4 rounded-xl bg-[#132A20] text-white text-xs font-semibold cursor-pointer"
+            >
+              Return to Sign In
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const isAdmin = userProfile.role === 'admin';
+  const navItems: { id: ActiveTab; label: string; icon: typeof CalendarCheck }[] = [
+    { id: 'today', label: 'Today', icon: CalendarCheck },
+    { id: 'meals', label: 'My Meals', icon: ChefHat },
+    { id: 'community', label: 'Community', icon: Globe },
+    { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+    { id: 'goals', label: 'Goals', icon: Target },
+    ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin', icon: Shield }] : []),
+  ];
+
+  return (
+    <div className="min-h-screen bg-[#F6FAF7] text-[#132A20] flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-[#E2EBE4] p-5 justify-between">
+        <div className="space-y-6">
+          <div className="flex items-center gap-3 px-2">
+            {!avatarFailed ? (
+              <img
+                src="/src/assets/images/avatar_chef_badge_1797274290023.jpg"
+                alt="SnapCarb mascot"
+                referrerPolicy="no-referrer"
+                onError={() => setAvatarFailed(true)}
+                className="w-10 h-10 rounded-xl object-cover border border-[#E2EBE4]"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-xl bg-[#EDF5EF] text-[#15803D] flex items-center justify-center">
+                <ChefHat className="w-5 h-5" />
+              </div>
+            )}
+            <div>
+              <div className="font-display text-lg font-bold text-[#132A20] leading-none">
+                SnapCarb
+              </div>
+              <div className="text-xs text-[#527062] mt-1">Low-Carb Studio</div>
+            </div>
+          </div>
+
+          <nav className="space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-semibold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#132A20] text-white'
+                      : 'text-[#476355] hover:bg-[#F6FAF7] hover:text-[#132A20]'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="whitespace-nowrap">{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="pt-4 border-t border-[#EDF5EF] space-y-2.5">
+          <div className="px-2">
+            <div className="text-sm font-semibold text-[#132A20] truncate">
+              {userProfile.displayName}
+            </div>
+            <div className="text-xs text-[#527062] truncate">
+              {userProfile.email} · {isAdmin ? 'Admin' : 'Member'}
+            </div>
+          </div>
+          <PWAInstallButton className="w-full" />
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="w-full min-h-[42px] px-3.5 rounded-xl border border-[#E2EBE4] hover:bg-[#F6FAF7] text-xs font-semibold text-[#476355] flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+        {/* Mobile Top Bar (compact <=52px) */}
+        <header className="lg:hidden sticky top-0 z-30 h-[52px] bg-white/95 backdrop-blur-md border-b border-[#E2EBE4] px-4 flex items-center justify-between gap-4">
+          <span className="font-display text-lg font-bold text-[#132A20] whitespace-nowrap">
+            SnapCarb
+          </span>
+          <div className="flex items-center gap-2">
+            <PWAInstallButton compact />
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('admin')}
+                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                  activeTab === 'admin'
+                    ? 'bg-[#132A20] text-white'
+                    : 'bg-[#F6FAF7] text-[#476355]'
+                }`}
+              >
+                <Shield className="w-3.5 h-3.5" />
+                <span>Admin</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleSignOut}
+              aria-label="Sign out"
+              className="min-h-[38px] min-w-[38px] rounded-lg border border-[#E2EBE4] flex items-center justify-center text-[#476355] cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-6 pb-24 lg:pb-10 space-y-6">
+          {announcement && (
+            <div className="rounded-2xl bg-[#EDF5EF] border border-[#A7D7B8] px-4 py-3 text-sm font-medium text-[#166534]">
+              {announcement}
+            </div>
+          )}
+
+          {activeTab === 'today' && (
+            <DailyTrackerView
+              selectedDate={selectedDate}
+              onSelectDate={handleDateChange}
+              entries={dailyEntries}
+              totals={dailyTotals}
+              goals={goals}
+              meals={meals}
+              sharedMeals={sharedMeals}
+              ingredients={ingredients}
+              loading={logsLoading}
+              onLogMeal={handleLogMeal}
+              onDeleteLog={handleDeleteLog}
+            />
+          )}
+
+          {activeTab === 'meals' && (
+            <MealsView
+              meals={meals}
+              ingredients={ingredients}
+              allowCommunitySharing={allowCommunitySharing}
+              onSaveMeal={handleSaveMeal}
+              onDeleteMeal={handleDeleteMeal}
+              onToggleShare={handleToggleShare}
+              onLogMealToday={handleQuickLogMeal}
+              onCreateIngredient={handleCreateIngredient}
+            />
+          )}
+
+          {activeTab === 'community' && (
+            <CommunityView
+              sharedMeals={sharedMeals}
+              onCloneMeal={handleCloneMeal}
+              onLogSharedMeal={handleQuickLogMeal}
+              onLookupCode={handleLookupShareCode}
+            />
+          )}
+
+          {activeTab === 'analytics' && (
+            <AnalyticsView
+              analytics={analytics}
+              days={analyticsDays}
+              loading={analyticsLoading}
+              onChangeDays={async (d) => {
+                setAnalyticsDays(d);
+                await loadAnalytics(d);
+              }}
+            />
+          )}
+
+          {activeTab === 'goals' && (
+            <GoalsView
+              user={userProfile}
+              goals={goals}
+              onSaveGoals={handleSaveGoals}
+              onUpdateDisplayName={handleUpdateDisplayName}
+            />
+          )}
+
+          {activeTab === 'admin' && isAdmin && (
+            <AdminView
+              currentUserId={userProfile.id}
+              onRefreshGlobalData={loadWorkspace}
+            />
+          )}
+        </main>
+
+        {/* Mobile Fixed Bottom Thumb Bar (5 destinations max) */}
+        <nav
+          aria-label="Mobile navigation"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-[#E2EBE4] grid grid-cols-5 items-center"
+        >
+          {[
+            { id: 'today' as const, label: 'Today', icon: CalendarCheck },
+            { id: 'meals' as const, label: 'Meals', icon: ChefHat },
+            { id: 'community' as const, label: 'Share', icon: Globe },
+            { id: 'analytics' as const, label: 'Stats', icon: BarChart3 },
+            { id: 'goals' as const, label: 'Goals', icon: Target },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                  active ? 'text-[#15803D]' : 'text-[#527062]'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span className="text-[11px] font-semibold tracking-tight">
+                  {item.label}
+                </span>
+              </button>
+            );
+          })}
+        </nav>
+        <OfflineIndicator />
+      </div>
+    </div>
+  );
+}

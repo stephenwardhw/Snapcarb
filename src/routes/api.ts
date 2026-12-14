@@ -1,0 +1,1134 @@
+import { Router } from 'express';
+import crypto from 'crypto';
+import { and, desc, eq, gte, ilike, or, sql } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import {
+  dailyLogs,
+  ingredients,
+  macroGoals,
+  mealIngredients,
+  meals,
+  systemSettings,
+  users,
+} from '../db/schema.ts';
+import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import {
+  computeIngredientMacros,
+  roundMacro,
+  sumMacros,
+} from '../lib/macros.ts';
+import {
+  extractClientIp,
+  getEffectiveNetworkPolicy,
+  isIpAllowed,
+} from '../lib/networkGuard.ts';
+import { logPm2, recordAuditEvent } from '../lib/logger.ts';
+
+export const apiRouter = Router();
+
+function generateShareCode(): string {
+  return crypto.randomBytes(4).toString('hex').toUpperCase();
+}
+
+function getTodayIso(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function shiftDateIso(baseIso: string, deltaDays: number): string {
+  const dt = new Date(`${baseIso}T12:00:00Z`);
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().slice(0, 10);
+}
+
+apiRouter.get('/health', (_req, res) => {
+  res.json({ status: 'ok', service: 'snapcarb', timestamp: new Date().toISOString() });
+});
+
+apiRouter.use(requireAuth);
+
+apiRouter.get('/me', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const [goal] = await db
+      .select()
+      .from(macroGoals)
+      .where(eq(macroGoals.userId, dbUser.id))
+      .limit(1);
+
+    const policyRows = await db
+      .select()
+      .from(systemSettings)
+      .where(eq(systemSettings.key, 'app_policy'))
+      .limit(1);
+
+    let appPolicy = {
+      allowCommunitySharing: true,
+      announcement: '',
+    };
+    if (policyRows.length > 0) {
+      try {
+        const parsed = JSON.parse(policyRows[0].valueJson);
+        appPolicy = {
+          allowCommunitySharing: parsed.allowCommunitySharing !== false,
+          announcement: typeof parsed.announcement === 'string' ? parsed.announcement : '',
+        };
+      } catch {
+        // ignore
+      }
+    }
+
+    const netPolicy = await getEffectiveNetworkPolicy();
+    const clientIp = extractClientIp(req);
+    const ipPermitted =
+      netPolicy.mode === 'off' || isIpAllowed(clientIp, netPolicy.allowedCidrs);
+
+    res.json({
+      user: dbUser,
+      goals: goal ?? null,
+      appPolicy,
+      networkStatus: {
+        clientIp,
+        mode: netPolicy.mode,
+        adminAccessPermitted:
+          netPolicy.mode === 'off' ? true : ipPermitted,
+      },
+    });
+  } catch (error) {
+    console.error('Failed to fetch user profile:', error);
+    res.status(500).json({ error: 'Unable to load your profile right now.' });
+  }
+});
+
+apiRouter.patch('/me', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const displayName = String(req.body?.displayName ?? '').trim().slice(0, 60);
+    if (!displayName) {
+      res.status(400).json({ error: 'Display name is required.' });
+      return;
+    }
+
+    const [updated] = await db
+      .update(users)
+      .set({ displayName })
+      .where(eq(users.id, dbUser.id))
+      .returning();
+
+    logPm2('INFO', 'AUTH', `User updated display name: ${updated.email} -> ${displayName}`);
+    res.json({ user: updated });
+  } catch (error) {
+    console.error('Failed to update profile:', error);
+    res.status(500).json({ error: 'Unable to update profile.' });
+  }
+});
+
+apiRouter.get('/goals', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const [goal] = await db
+      .select()
+      .from(macroGoals)
+      .where(eq(macroGoals.userId, dbUser.id))
+      .limit(1);
+    res.json({ goals: goal ?? null });
+  } catch (error) {
+    console.error('Failed to load macro goals:', error);
+    res.status(500).json({ error: 'Unable to load macro goals.' });
+  }
+});
+
+apiRouter.put('/goals', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const dietMode = ['keto', 'moderate', 'liberal', 'custom'].includes(req.body?.dietMode)
+      ? String(req.body.dietMode)
+      : 'custom';
+    const netCarbsGoal = Math.max(5, Math.min(300, Number(req.body?.netCarbsGoal) || 25));
+    const proteinGoal = Math.max(20, Math.min(400, Number(req.body?.proteinGoal) || 110));
+    const fatGoal = Math.max(20, Math.min(400, Number(req.body?.fatGoal) || 130));
+    const caloriesGoal = Math.max(800, Math.min(6000, Number(req.body?.caloriesGoal) || 1750));
+    const fiberGoal = Math.max(5, Math.min(100, Number(req.body?.fiberGoal) || 25));
+
+    const [updated] = await db
+      .insert(macroGoals)
+      .values({
+        userId: dbUser.id,
+        dietMode,
+        netCarbsGoal,
+        proteinGoal,
+        fatGoal,
+        caloriesGoal,
+        fiberGoal,
+        updatedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: macroGoals.userId,
+        set: {
+          dietMode,
+          netCarbsGoal,
+          proteinGoal,
+          fatGoal,
+          caloriesGoal,
+          fiberGoal,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
+
+    logPm2('INFO', 'GOAL', `Updated macro goals for ${dbUser.email}`, {
+      dietMode,
+      netCarbsGoal,
+      proteinGoal,
+      fatGoal,
+      caloriesGoal,
+    });
+
+    res.json({ goals: updated });
+  } catch (error) {
+    console.error('Failed to update macro goals:', error);
+    res.status(500).json({ error: 'Unable to save macro goals.' });
+  }
+});
+
+apiRouter.get('/ingredients', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+
+    const baseFilter = or(
+      eq(ingredients.isGlobal, true),
+      eq(ingredients.createdByUserId, dbUser.id)
+    );
+
+    const rows = q
+      ? await db
+          .select()
+          .from(ingredients)
+          .where(and(baseFilter, ilike(ingredients.name, `%${q}%`)))
+          .orderBy(ingredients.name)
+      : await db
+          .select()
+          .from(ingredients)
+          .where(baseFilter)
+          .orderBy(ingredients.isGlobal, ingredients.name);
+
+    res.json({ ingredients: rows });
+  } catch (error) {
+    console.error('Failed to fetch ingredients:', error);
+    res.status(500).json({ error: 'Unable to load ingredients.' });
+  }
+});
+
+apiRouter.post('/ingredients', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const name = String(req.body?.name ?? '').trim().slice(0, 80);
+    if (!name) {
+      res.status(400).json({ error: 'Ingredient name is required.' });
+      return;
+    }
+
+    const category = String(req.body?.category ?? 'Protein').trim().slice(0, 40) || 'Protein';
+    const defaultUnit = String(req.body?.defaultUnit ?? 'g').trim() || 'g';
+    const gramsPerUnit = Math.max(0.1, Number(req.body?.gramsPerUnit) || 1);
+    const caloriesPer100g = Math.max(0, Number(req.body?.caloriesPer100g) || 0);
+    const proteinPer100g = Math.max(0, Number(req.body?.proteinPer100g) || 0);
+    const fatPer100g = Math.max(0, Number(req.body?.fatPer100g) || 0);
+    const totalCarbsPer100g = Math.max(0, Number(req.body?.totalCarbsPer100g) || 0);
+    const fiberPer100g = Math.max(0, Math.min(totalCarbsPer100g, Number(req.body?.fiberPer100g) || 0));
+
+    const [created] = await db
+      .insert(ingredients)
+      .values({
+        createdByUserId: dbUser.id,
+        name,
+        category,
+        defaultUnit,
+        gramsPerUnit,
+        caloriesPer100g,
+        proteinPer100g,
+        fatPer100g,
+        totalCarbsPer100g,
+        fiberPer100g,
+        isGlobal: false,
+      })
+      .returning();
+
+    logPm2('INFO', 'MEAL', `Custom ingredient created by ${dbUser.email}: ${name}`);
+    res.status(201).json({ ingredient: created });
+  } catch (error) {
+    console.error('Failed to create ingredient:', error);
+    res.status(500).json({ error: 'Unable to create ingredient.' });
+  }
+});
+
+apiRouter.delete('/ingredients/:id', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid ingredient ID.' });
+      return;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(ingredients)
+      .where(and(eq(ingredients.id, id), eq(ingredients.createdByUserId, dbUser.id)))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: 'Custom ingredient not found.' });
+      return;
+    }
+
+    const usedInMeal = await db
+      .select({ id: mealIngredients.id })
+      .from(mealIngredients)
+      .where(eq(mealIngredients.ingredientId, id))
+      .limit(1);
+
+    if (usedInMeal.length > 0) {
+      res.status(409).json({
+        error: 'This ingredient is used in one of your meals. Remove it from meals first.',
+      });
+      return;
+    }
+
+    await db.delete(ingredients).where(eq(ingredients.id, id));
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error('Failed to delete ingredient:', error);
+    res.status(500).json({ error: 'Unable to delete ingredient.' });
+  }
+});
+
+async function hydrateMeals(mealRows: (typeof meals.$inferSelect)[]) {
+  if (mealRows.length === 0) return [];
+
+  const mealIds = mealRows.map((m) => m.id);
+  const allItems = await db
+    .select({
+      id: mealIngredients.id,
+      mealId: mealIngredients.mealId,
+      ingredientId: mealIngredients.ingredientId,
+      quantity: mealIngredients.quantity,
+      unit: mealIngredients.unit,
+      grams: mealIngredients.grams,
+      ingredientName: ingredients.name,
+      category: ingredients.category,
+      defaultUnit: ingredients.defaultUnit,
+      gramsPerUnit: ingredients.gramsPerUnit,
+      caloriesPer100g: ingredients.caloriesPer100g,
+      proteinPer100g: ingredients.proteinPer100g,
+      fatPer100g: ingredients.fatPer100g,
+      totalCarbsPer100g: ingredients.totalCarbsPer100g,
+      fiberPer100g: ingredients.fiberPer100g,
+    })
+    .from(mealIngredients)
+    .innerJoin(ingredients, eq(mealIngredients.ingredientId, ingredients.id))
+    .where(sql`${mealIngredients.mealId} IN (${sql.join(mealIds.map((id) => sql`${id}`), sql`, `)})`);
+
+  const authorIds = [...new Set(mealRows.map((m) => m.userId))];
+  const authors = await db
+    .select({ id: users.id, displayName: users.displayName })
+    .from(users)
+    .where(sql`${users.id} IN (${sql.join(authorIds.map((id) => sql`${id}`), sql`, `)})`);
+  const authorMap = new Map(authors.map((a) => [a.id, a.displayName]));
+
+  return mealRows.map((meal) => {
+    const items = allItems
+      .filter((it) => it.mealId === meal.id)
+      .map((it) => {
+        const macros = computeIngredientMacros(
+          {
+            id: it.ingredientId,
+            name: it.ingredientName,
+            category: it.category,
+            defaultUnit: it.defaultUnit,
+            gramsPerUnit: it.gramsPerUnit,
+            caloriesPer100g: it.caloriesPer100g,
+            proteinPer100g: it.proteinPer100g,
+            fatPer100g: it.fatPer100g,
+            totalCarbsPer100g: it.totalCarbsPer100g,
+            fiberPer100g: it.fiberPer100g,
+          },
+          it.quantity,
+          it.unit
+        );
+        return {
+          id: it.id,
+          ingredientId: it.ingredientId,
+          name: it.ingredientName,
+          category: it.category,
+          quantity: it.quantity,
+          unit: it.unit,
+          grams: it.grams,
+          macros,
+        };
+      });
+
+    return {
+      ...meal,
+      authorName: authorMap.get(meal.userId) ?? 'SnapCarb Chef',
+      items,
+    };
+  });
+}
+
+apiRouter.get('/meals', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const rows = await db
+      .select()
+      .from(meals)
+      .where(eq(meals.userId, dbUser.id))
+      .orderBy(desc(meals.updatedAt));
+
+    const hydrated = await hydrateMeals(rows);
+    res.json({ meals: hydrated });
+  } catch (error) {
+    console.error('Failed to load meals:', error);
+    res.status(500).json({ error: 'Unable to load meals.' });
+  }
+});
+
+apiRouter.get('/meals/shared', async (_req: AuthRequest, res) => {
+  try {
+    const rows = await db
+      .select()
+      .from(meals)
+      .where(eq(meals.isShared, true))
+      .orderBy(desc(meals.isFeatured), desc(meals.cloneCount), desc(meals.createdAt));
+
+    const hydrated = await hydrateMeals(rows);
+    res.json({ meals: hydrated });
+  } catch (error) {
+    console.error('Failed to load shared meals:', error);
+    res.status(500).json({ error: 'Unable to load shared community meals.' });
+  }
+});
+
+apiRouter.get('/meals/share-lookup/:code', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const code = String(req.params.code ?? '').trim().toUpperCase();
+    if (!code) {
+      res.status(400).json({ error: 'Share code is required.' });
+      return;
+    }
+
+    const rows = await db
+      .select()
+      .from(meals)
+      .where(
+        and(
+          eq(meals.shareCode, code),
+          or(eq(meals.isShared, true), eq(meals.userId, dbUser.id))
+        )
+      )
+      .limit(1);
+
+    if (rows.length === 0) {
+      res.status(404).json({ error: 'Shared meal not found for that code.' });
+      return;
+    }
+
+    const hydrated = await hydrateMeals(rows);
+    res.json({ meal: hydrated[0] });
+  } catch (error) {
+    console.error('Failed to look up share code:', error);
+    res.status(500).json({ error: 'Unable to look up shared meal.' });
+  }
+});
+
+interface MealItemInput {
+  ingredientId: number;
+  quantity: number;
+  unit: string;
+}
+
+async function resolveMealIngredients(
+  userId: number,
+  rawItems: MealItemInput[]
+) {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    throw new Error('Add at least one ingredient to calculate macros.');
+  }
+
+  const ids = [...new Set(rawItems.map((i) => Number(i.ingredientId)).filter((n) => Number.isInteger(n) && n > 0))];
+  if (ids.length === 0) {
+    throw new Error('Invalid ingredient selection.');
+  }
+
+  const dbIngs = await db
+    .select()
+    .from(ingredients)
+    .where(
+      and(
+        sql`${ingredients.id} IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`,
+        or(eq(ingredients.isGlobal, true), eq(ingredients.createdByUserId, userId))
+      )
+    );
+
+  const ingMap = new Map(dbIngs.map((i) => [i.id, i]));
+  const computed = rawItems.map((item) => {
+    const ing = ingMap.get(Number(item.ingredientId));
+    if (!ing) {
+      throw new Error('One or more selected ingredients were not found.');
+    }
+    const quantity = Math.max(0.01, Number(item.quantity) || 0);
+    const unit = String(item.unit || ing.defaultUnit || 'g');
+    const macros = computeIngredientMacros(ing, quantity, unit);
+    return { ingredientId: ing.id, quantity, unit, macros };
+  });
+
+  const totals = sumMacros(computed.map((c) => c.macros));
+  return { computed, totals };
+}
+
+apiRouter.post('/meals', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const name = String(req.body?.name ?? '').trim().slice(0, 90);
+    if (!name) {
+      res.status(400).json({ error: 'Meal name is required.' });
+      return;
+    }
+
+    const description = String(req.body?.description ?? '').trim().slice(0, 300);
+    const category = String(req.body?.category ?? 'Lunch').trim().slice(0, 30);
+    const servings = Math.max(0.5, Math.min(20, Number(req.body?.servings) || 1));
+    const isShared = Boolean(req.body?.isShared);
+
+    const { computed, totals } = await resolveMealIngredients(
+      dbUser.id,
+      req.body?.items ?? []
+    );
+
+    const [created] = await db
+      .insert(meals)
+      .values({
+        userId: dbUser.id,
+        name,
+        description,
+        category,
+        servings,
+        isShared,
+        shareCode: generateShareCode(),
+        totalCalories: totals.calories,
+        totalProtein: totals.protein,
+        totalFat: totals.fat,
+        totalCarbs: totals.totalCarbs,
+        totalFiber: totals.fiber,
+        totalNetCarbs: totals.netCarbs,
+      })
+      .returning();
+
+    await db.insert(mealIngredients).values(
+      computed.map((c) => ({
+        mealId: created.id,
+        ingredientId: c.ingredientId,
+        quantity: c.quantity,
+        unit: c.unit,
+        grams: c.macros.grams,
+      }))
+    );
+
+    logPm2('INFO', 'MEAL', `Meal created by ${dbUser.email}: "${name}"`, {
+      mealId: created.id,
+      netCarbs: totals.netCarbs,
+      isShared,
+    });
+
+    const hydrated = await hydrateMeals([created]);
+    res.status(201).json({ meal: hydrated[0] });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to save meal.';
+    res.status(400).json({ error: message });
+  }
+});
+
+apiRouter.put('/meals/:id', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const mealId = Number(req.params.id);
+    if (!Number.isInteger(mealId) || mealId <= 0) {
+      res.status(400).json({ error: 'Invalid meal ID.' });
+      return;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(meals)
+      .where(and(eq(meals.id, mealId), eq(meals.userId, dbUser.id)))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: 'Meal not found.' });
+      return;
+    }
+
+    const name = String(req.body?.name ?? existing.name).trim().slice(0, 90);
+    if (!name) {
+      res.status(400).json({ error: 'Meal name is required.' });
+      return;
+    }
+    const description = String(req.body?.description ?? existing.description).trim().slice(0, 300);
+    const category = String(req.body?.category ?? existing.category).trim().slice(0, 30);
+    const servings = Math.max(0.5, Math.min(20, Number(req.body?.servings) || existing.servings));
+    const isShared = typeof req.body?.isShared === 'boolean' ? req.body.isShared : existing.isShared;
+
+    const { computed, totals } = await resolveMealIngredients(
+      dbUser.id,
+      req.body?.items ?? []
+    );
+
+    const [updated] = await db
+      .update(meals)
+      .set({
+        name,
+        description,
+        category,
+        servings,
+        isShared,
+        totalCalories: totals.calories,
+        totalProtein: totals.protein,
+        totalFat: totals.fat,
+        totalCarbs: totals.totalCarbs,
+        totalFiber: totals.fiber,
+        totalNetCarbs: totals.netCarbs,
+        updatedAt: new Date(),
+      })
+      .where(eq(meals.id, mealId))
+      .returning();
+
+    await db.delete(mealIngredients).where(eq(mealIngredients.mealId, mealId));
+    await db.insert(mealIngredients).values(
+      computed.map((c) => ({
+        mealId: updated.id,
+        ingredientId: c.ingredientId,
+        quantity: c.quantity,
+        unit: c.unit,
+        grams: c.macros.grams,
+      }))
+    );
+
+    logPm2('INFO', 'MEAL', `Meal updated by ${dbUser.email}: "${name}"`, { mealId });
+    const hydrated = await hydrateMeals([updated]);
+    res.json({ meal: hydrated[0] });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Unable to update meal.';
+    res.status(400).json({ error: message });
+  }
+});
+
+apiRouter.patch('/meals/:id/share', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const mealId = Number(req.params.id);
+    if (!Number.isInteger(mealId) || mealId <= 0) {
+      res.status(400).json({ error: 'Invalid meal ID.' });
+      return;
+    }
+
+    const policyRows = await db
+      .select()
+      .from(systemSettings)
+      .where(eq(systemSettings.key, 'app_policy'))
+      .limit(1);
+    if (policyRows.length > 0) {
+      try {
+        const parsed = JSON.parse(policyRows[0].valueJson);
+        if (parsed.allowCommunitySharing === false && req.body?.isShared === true) {
+          res.status(403).json({ error: 'Community meal sharing is currently disabled by an administrator.' });
+          return;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const [updated] = await db
+      .update(meals)
+      .set({ isShared: Boolean(req.body?.isShared), updatedAt: new Date() })
+      .where(and(eq(meals.id, mealId), eq(meals.userId, dbUser.id)))
+      .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: 'Meal not found.' });
+      return;
+    }
+
+    logPm2('INFO', 'MEAL', `Meal share toggled (${updated.isShared}) by ${dbUser.email}`, {
+      mealId,
+      shareCode: updated.shareCode,
+    });
+    res.json({ meal: updated });
+  } catch (error) {
+    console.error('Failed to toggle meal sharing:', error);
+    res.status(500).json({ error: 'Unable to update sharing status.' });
+  }
+});
+
+apiRouter.post('/meals/:id/clone', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const sourceId = Number(req.params.id);
+    if (!Number.isInteger(sourceId) || sourceId <= 0) {
+      res.status(400).json({ error: 'Invalid meal ID.' });
+      return;
+    }
+
+    const [source] = await db
+      .select()
+      .from(meals)
+      .where(and(eq(meals.id, sourceId), eq(meals.isShared, true)))
+      .limit(1);
+
+    if (!source) {
+      res.status(404).json({ error: 'Shared meal not found.' });
+      return;
+    }
+
+    const sourceItems = await db
+      .select()
+      .from(mealIngredients)
+      .where(eq(mealIngredients.mealId, source.id));
+
+    const [cloned] = await db
+      .insert(meals)
+      .values({
+        userId: dbUser.id,
+        name: source.name,
+        description: source.description,
+        category: source.category,
+        servings: source.servings,
+        isShared: false,
+        isFeatured: false,
+        shareCode: generateShareCode(),
+        imagePath: source.imagePath,
+        totalCalories: source.totalCalories,
+        totalProtein: source.totalProtein,
+        totalFat: source.totalFat,
+        totalCarbs: source.totalCarbs,
+        totalFiber: source.totalFiber,
+        totalNetCarbs: source.totalNetCarbs,
+      })
+      .returning();
+
+    if (sourceItems.length > 0) {
+      await db.insert(mealIngredients).values(
+        sourceItems.map((it) => ({
+          mealId: cloned.id,
+          ingredientId: it.ingredientId,
+          quantity: it.quantity,
+          unit: it.unit,
+          grams: it.grams,
+        }))
+      );
+    }
+
+    await db
+      .update(meals)
+      .set({ cloneCount: sql`${meals.cloneCount} + 1` })
+      .where(eq(meals.id, source.id));
+
+    logPm2('INFO', 'MEAL', `User ${dbUser.email} cloned shared meal "${source.name}"`, {
+      sourceId: source.id,
+      newMealId: cloned.id,
+    });
+
+    const hydrated = await hydrateMeals([cloned]);
+    res.status(201).json({ meal: hydrated[0] });
+  } catch (error) {
+    console.error('Failed to clone meal:', error);
+    res.status(500).json({ error: 'Unable to clone meal.' });
+  }
+});
+
+apiRouter.delete('/meals/:id', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const mealId = Number(req.params.id);
+    if (!Number.isInteger(mealId) || mealId <= 0) {
+      res.status(400).json({ error: 'Invalid meal ID.' });
+      return;
+    }
+
+    const [deleted] = await db
+      .delete(meals)
+      .where(and(eq(meals.id, mealId), eq(meals.userId, dbUser.id)))
+      .returning();
+
+    if (!deleted) {
+      res.status(404).json({ error: 'Meal not found.' });
+      return;
+    }
+
+    logPm2('INFO', 'MEAL', `Meal deleted by ${dbUser.email}: "${deleted.name}"`, { mealId });
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error('Failed to delete meal:', error);
+    res.status(500).json({ error: 'Unable to delete meal.' });
+  }
+});
+
+apiRouter.get('/logs', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const dateParam =
+      typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date)
+        ? req.query.date
+        : getTodayIso();
+
+    const rows = await db
+      .select()
+      .from(dailyLogs)
+      .where(and(eq(dailyLogs.userId, dbUser.id), eq(dailyLogs.logDate, dateParam)))
+      .orderBy(desc(dailyLogs.createdAt));
+
+    const totals = rows.reduce(
+      (acc, r) => ({
+        calories: roundMacro(acc.calories + r.calories),
+        protein: roundMacro(acc.protein + r.protein),
+        fat: roundMacro(acc.fat + r.fat),
+        totalCarbs: roundMacro(acc.totalCarbs + r.totalCarbs),
+        fiber: roundMacro(acc.fiber + r.fiber),
+        netCarbs: roundMacro(acc.netCarbs + r.netCarbs),
+      }),
+      { calories: 0, protein: 0, fat: 0, totalCarbs: 0, fiber: 0, netCarbs: 0 }
+    );
+
+    res.json({ date: dateParam, entries: rows, totals });
+  } catch (error) {
+    console.error('Failed to fetch daily logs:', error);
+    res.status(500).json({ error: 'Unable to load daily logs.' });
+  }
+});
+
+apiRouter.post('/logs', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const logDate =
+      typeof req.body?.logDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.logDate)
+        ? req.body.logDate
+        : getTodayIso();
+    const mealSlot = ['Breakfast', 'Lunch', 'Dinner', 'Snack'].includes(req.body?.mealSlot)
+      ? String(req.body.mealSlot)
+      : 'Lunch';
+    const notes = String(req.body?.notes ?? '').trim().slice(0, 200);
+
+    let entryName = '';
+    let servings = Math.max(0.1, Math.min(20, Number(req.body?.servings) || 1));
+    let mealId: number | null = null;
+    let ingredientId: number | null = null;
+    let calories = 0;
+    let protein = 0;
+    let fat = 0;
+    let totalCarbs = 0;
+    let fiber = 0;
+    let netCarbs = 0;
+
+    if (req.body?.mealId) {
+      const targetMealId = Number(req.body.mealId);
+      const [meal] = await db
+        .select()
+        .from(meals)
+        .where(
+          and(
+            eq(meals.id, targetMealId),
+            or(eq(meals.userId, dbUser.id), eq(meals.isShared, true))
+          )
+        )
+        .limit(1);
+
+      if (!meal) {
+        res.status(404).json({ error: 'Selected meal not found.' });
+        return;
+      }
+
+      const ratio = servings / Math.max(0.5, meal.servings);
+      mealId = meal.id;
+      entryName = meal.name;
+      calories = roundMacro(meal.totalCalories * ratio);
+      protein = roundMacro(meal.totalProtein * ratio);
+      fat = roundMacro(meal.totalFat * ratio);
+      totalCarbs = roundMacro(meal.totalCarbs * ratio);
+      fiber = roundMacro(meal.totalFiber * ratio);
+      netCarbs = roundMacro(Math.max(0, totalCarbs - fiber));
+    } else if (req.body?.ingredientId) {
+      const targetIngId = Number(req.body.ingredientId);
+      const [ing] = await db
+        .select()
+        .from(ingredients)
+        .where(
+          and(
+            eq(ingredients.id, targetIngId),
+            or(eq(ingredients.isGlobal, true), eq(ingredients.createdByUserId, dbUser.id))
+          )
+        )
+        .limit(1);
+
+      if (!ing) {
+        res.status(404).json({ error: 'Selected ingredient not found.' });
+        return;
+      }
+
+      const quantity = Math.max(0.1, Number(req.body?.quantity) || 1);
+      const unit = String(req.body?.unit || ing.defaultUnit || 'g');
+      const macros = computeIngredientMacros(ing, quantity, unit);
+      ingredientId = ing.id;
+      servings = quantity;
+      entryName = `${ing.name} (${quantity} ${unit})`;
+      calories = macros.calories;
+      protein = macros.protein;
+      fat = macros.fat;
+      totalCarbs = macros.totalCarbs;
+      fiber = macros.fiber;
+      netCarbs = macros.netCarbs;
+    } else {
+      entryName = String(req.body?.entryName ?? '').trim().slice(0, 90);
+      if (!entryName) {
+        res.status(400).json({ error: 'Select a meal, ingredient, or enter a food name.' });
+        return;
+      }
+      calories = roundMacro(Math.max(0, Number(req.body?.calories) || 0));
+      protein = roundMacro(Math.max(0, Number(req.body?.protein) || 0));
+      fat = roundMacro(Math.max(0, Number(req.body?.fat) || 0));
+      totalCarbs = roundMacro(Math.max(0, Number(req.body?.totalCarbs) || 0));
+      fiber = roundMacro(Math.max(0, Math.min(totalCarbs, Number(req.body?.fiber) || 0)));
+      netCarbs = roundMacro(Math.max(0, totalCarbs - fiber));
+    }
+
+    const [created] = await db
+      .insert(dailyLogs)
+      .values({
+        userId: dbUser.id,
+        logDate,
+        mealSlot,
+        mealId,
+        ingredientId,
+        entryName,
+        servings,
+        calories,
+        protein,
+        fat,
+        totalCarbs,
+        fiber,
+        netCarbs,
+        notes,
+      })
+      .returning();
+
+    logPm2('INFO', 'LOG', `Logged "${entryName}" for ${dbUser.email} on ${logDate}`, {
+      netCarbs,
+      calories,
+      mealSlot,
+    });
+
+    res.status(201).json({ entry: created });
+  } catch (error) {
+    console.error('Failed to create daily log:', error);
+    res.status(500).json({ error: 'Unable to log entry.' });
+  }
+});
+
+apiRouter.delete('/logs/:id', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const logId = Number(req.params.id);
+    if (!Number.isInteger(logId) || logId <= 0) {
+      res.status(400).json({ error: 'Invalid log ID.' });
+      return;
+    }
+
+    const [deleted] = await db
+      .delete(dailyLogs)
+      .where(and(eq(dailyLogs.id, logId), eq(dailyLogs.userId, dbUser.id)))
+      .returning();
+
+    if (!deleted) {
+      res.status(404).json({ error: 'Log entry not found.' });
+      return;
+    }
+
+    logPm2('INFO', 'LOG', `Deleted log entry "${deleted.entryName}" for ${dbUser.email}`);
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error('Failed to delete daily log:', error);
+    res.status(500).json({ error: 'Unable to delete log entry.' });
+  }
+});
+
+apiRouter.get('/analytics', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const requestedDays = Number(req.query.days) || 14;
+    const days = [7, 14, 30].includes(requestedDays) ? requestedDays : 14;
+    const today = getTodayIso();
+    const startDate = shiftDateIso(today, -(days - 1));
+
+    const [goal] = await db
+      .select()
+      .from(macroGoals)
+      .where(eq(macroGoals.userId, dbUser.id))
+      .limit(1);
+
+    const netCarbsGoal = goal?.netCarbsGoal ?? 25;
+
+    const logs = await db
+      .select()
+      .from(dailyLogs)
+      .where(and(eq(dailyLogs.userId, dbUser.id), gte(dailyLogs.logDate, startDate)));
+
+    const byDate = new Map<
+      string,
+      {
+        netCarbs: number;
+        totalCarbs: number;
+        fiber: number;
+        protein: number;
+        fat: number;
+        calories: number;
+        count: number;
+      }
+    >();
+
+    for (const row of logs) {
+      const cur = byDate.get(row.logDate) ?? {
+        netCarbs: 0,
+        totalCarbs: 0,
+        fiber: 0,
+        protein: 0,
+        fat: 0,
+        calories: 0,
+        count: 0,
+      };
+      cur.netCarbs = roundMacro(cur.netCarbs + row.netCarbs);
+      cur.totalCarbs = roundMacro(cur.totalCarbs + row.totalCarbs);
+      cur.fiber = roundMacro(cur.fiber + row.fiber);
+      cur.protein = roundMacro(cur.protein + row.protein);
+      cur.fat = roundMacro(cur.fat + row.fat);
+      cur.calories = roundMacro(cur.calories + row.calories);
+      cur.count += 1;
+      byDate.set(row.logDate, cur);
+    }
+
+    const dailySeries = [];
+    for (let i = 0; i < days; i++) {
+      const date = shiftDateIso(startDate, i);
+      const agg = byDate.get(date);
+      dailySeries.push({
+        date,
+        netCarbs: agg?.netCarbs ?? 0,
+        totalCarbs: agg?.totalCarbs ?? 0,
+        fiber: agg?.fiber ?? 0,
+        protein: agg?.protein ?? 0,
+        fat: agg?.fat ?? 0,
+        calories: agg?.calories ?? 0,
+        entryCount: agg?.count ?? 0,
+        hasLogs: (agg?.count ?? 0) > 0,
+        withinCarbGoal: (agg?.count ?? 0) > 0 && (agg?.netCarbs ?? 0) <= netCarbsGoal,
+      });
+    }
+
+    const loggedDays = dailySeries.filter((d) => d.hasLogs);
+    const loggedDaysCount = loggedDays.length;
+    const daysOnTarget = loggedDays.filter((d) => d.withinCarbGoal).length;
+    const adherenceRate =
+      loggedDaysCount > 0 ? Math.round((daysOnTarget / loggedDaysCount) * 100) : 0;
+
+    const avgNetCarbs =
+      loggedDaysCount > 0
+        ? roundMacro(loggedDays.reduce((s, d) => s + d.netCarbs, 0) / loggedDaysCount)
+        : 0;
+    const avgCalories =
+      loggedDaysCount > 0
+        ? Math.round(loggedDays.reduce((s, d) => s + d.calories, 0) / loggedDaysCount)
+        : 0;
+    const avgProtein =
+      loggedDaysCount > 0
+        ? roundMacro(loggedDays.reduce((s, d) => s + d.protein, 0) / loggedDaysCount)
+        : 0;
+    const avgFat =
+      loggedDaysCount > 0
+        ? roundMacro(loggedDays.reduce((s, d) => s + d.fat, 0) / loggedDaysCount)
+        : 0;
+
+    // Streak: consecutive logged days ending at today (or yesterday if today not logged yet) within net carb goal
+    let streakDays = 0;
+    const todayAgg = byDate.get(today);
+    const streakStartOffset = todayAgg ? 0 : 1;
+    for (let offset = streakStartOffset; offset < days; offset++) {
+      const d = shiftDateIso(today, -offset);
+      const agg = byDate.get(d);
+      if (agg && agg.count > 0 && agg.netCarbs <= netCarbsGoal) {
+        streakDays += 1;
+      } else {
+        break;
+      }
+    }
+
+    const totalProteinKcal = loggedDays.reduce((s, d) => s + d.protein * 4, 0);
+    const totalFatKcal = loggedDays.reduce((s, d) => s + d.fat * 9, 0);
+    const totalCarbKcal = loggedDays.reduce((s, d) => s + d.netCarbs * 4, 0);
+    const totalMacroKcal = totalProteinKcal + totalFatKcal + totalCarbKcal;
+
+    const macroEnergySplit =
+      totalMacroKcal > 0
+        ? {
+            fatPct: Math.round((totalFatKcal / totalMacroKcal) * 100),
+            proteinPct: Math.round((totalProteinKcal / totalMacroKcal) * 100),
+            carbPct: Math.max(
+              0,
+              100 -
+                Math.round((totalFatKcal / totalMacroKcal) * 100) -
+                Math.round((totalProteinKcal / totalMacroKcal) * 100)
+            ),
+          }
+        : { fatPct: 0, proteinPct: 0, carbPct: 0 };
+
+    // Top logged items
+    const itemCounts = new Map<string, { name: string; count: number; avgNetCarbs: number }>();
+    for (const row of logs) {
+      const existing = itemCounts.get(row.entryName);
+      if (existing) {
+        existing.count += 1;
+        existing.avgNetCarbs = roundMacro(
+          (existing.avgNetCarbs * (existing.count - 1) + row.netCarbs) / existing.count
+        );
+      } else {
+        itemCounts.set(row.entryName, {
+          name: row.entryName,
+          count: 1,
+          avgNetCarbs: row.netCarbs,
+        });
+      }
+    }
+    const topFoods = [...itemCounts.values()]
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5);
+
+    res.json({
+      days,
+      netCarbsGoal,
+      summary: {
+        streakDays,
+        loggedDaysCount,
+        daysOnTarget,
+        adherenceRate,
+        avgNetCarbs,
+        avgCalories,
+        avgProtein,
+        avgFat,
+        macroEnergySplit,
+      },
+      dailySeries,
+      topFoods,
+    });
+  } catch (error) {
+    console.error('Failed to compute analytics:', error);
+    res.status(500).json({ error: 'Unable to compute analytics.' });
+  }
+});

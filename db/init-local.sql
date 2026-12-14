@@ -1,0 +1,126 @@
+-- SnapCarb Local PostgreSQL Initialization Script
+-- Run as a PostgreSQL superuser (e.g., psql -U postgres -f db/init-local.sql)
+-- Then configure .env and run: npm run db:push
+
+-- 1. Create application role and database (customize password before production use):
+-- CREATE USER snapcarb WITH PASSWORD 'change_me_strong_password';
+-- CREATE DATABASE snapcarb OWNER snapcarb;
+-- \c snapcarb
+
+CREATE TABLE IF NOT EXISTS "users" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "uid" text NOT NULL UNIQUE,
+  "email" text NOT NULL,
+  "display_name" text NOT NULL,
+  "password_hash" text,
+  "role" text DEFAULT 'user' NOT NULL,
+  "is_active" boolean DEFAULT true NOT NULL,
+  "last_active_at" timestamp DEFAULT now(),
+  "created_at" timestamp DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS "user_sessions" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "user_id" integer NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "token_hash" text NOT NULL UNIQUE,
+  "ip_address" text DEFAULT '' NOT NULL,
+  "user_agent" text DEFAULT '' NOT NULL,
+  "expires_at" timestamp NOT NULL,
+  "created_at" timestamp DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS "macro_goals" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "user_id" integer NOT NULL UNIQUE REFERENCES "users"("id") ON DELETE CASCADE,
+  "diet_mode" text DEFAULT 'keto' NOT NULL,
+  "net_carbs_goal" double precision DEFAULT 25 NOT NULL,
+  "protein_goal" double precision DEFAULT 110 NOT NULL,
+  "fat_goal" double precision DEFAULT 130 NOT NULL,
+  "calories_goal" double precision DEFAULT 1750 NOT NULL,
+  "fiber_goal" double precision DEFAULT 25 NOT NULL,
+  "updated_at" timestamp DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS "ingredients" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "created_by_user_id" integer REFERENCES "users"("id") ON DELETE SET NULL,
+  "name" text NOT NULL,
+  "category" text DEFAULT 'Protein' NOT NULL,
+  "default_unit" text DEFAULT 'g' NOT NULL,
+  "grams_per_unit" double precision DEFAULT 1 NOT NULL,
+  "calories_per_100g" double precision NOT NULL,
+  "protein_per_100g" double precision NOT NULL,
+  "fat_per_100g" double precision NOT NULL,
+  "total_carbs_per_100g" double precision NOT NULL,
+  "fiber_per_100g" double precision DEFAULT 0 NOT NULL,
+  "is_global" boolean DEFAULT false NOT NULL,
+  "created_at" timestamp DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS "meals" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "user_id" integer NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "name" text NOT NULL,
+  "description" text DEFAULT '' NOT NULL,
+  "category" text DEFAULT 'Lunch' NOT NULL,
+  "servings" double precision DEFAULT 1 NOT NULL,
+  "is_shared" boolean DEFAULT false NOT NULL,
+  "is_featured" boolean DEFAULT false NOT NULL,
+  "share_code" text NOT NULL UNIQUE,
+  "image_path" text,
+  "total_calories" double precision DEFAULT 0 NOT NULL,
+  "total_protein" double precision DEFAULT 0 NOT NULL,
+  "total_fat" double precision DEFAULT 0 NOT NULL,
+  "total_carbs" double precision DEFAULT 0 NOT NULL,
+  "total_fiber" double precision DEFAULT 0 NOT NULL,
+  "total_net_carbs" double precision DEFAULT 0 NOT NULL,
+  "clone_count" integer DEFAULT 0 NOT NULL,
+  "created_at" timestamp DEFAULT now(),
+  "updated_at" timestamp DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS "meal_ingredients" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "meal_id" integer NOT NULL REFERENCES "meals"("id") ON DELETE CASCADE,
+  "ingredient_id" integer NOT NULL REFERENCES "ingredients"("id") ON DELETE RESTRICT,
+  "quantity" double precision NOT NULL,
+  "unit" text DEFAULT 'g' NOT NULL,
+  "grams" double precision NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS "daily_logs" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "user_id" integer NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "log_date" text NOT NULL,
+  "meal_slot" text DEFAULT 'Lunch' NOT NULL,
+  "meal_id" integer REFERENCES "meals"("id") ON DELETE SET NULL,
+  "ingredient_id" integer REFERENCES "ingredients"("id") ON DELETE SET NULL,
+  "entry_name" text NOT NULL,
+  "servings" double precision DEFAULT 1 NOT NULL,
+  "calories" double precision NOT NULL,
+  "protein" double precision NOT NULL,
+  "fat" double precision NOT NULL,
+  "total_carbs" double precision NOT NULL,
+  "fiber" double precision NOT NULL,
+  "net_carbs" double precision NOT NULL,
+  "notes" text DEFAULT '' NOT NULL,
+  "created_at" timestamp DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS "system_settings" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "key" text NOT NULL UNIQUE,
+  "value_json" text NOT NULL,
+  "updated_by" text DEFAULT 'system' NOT NULL,
+  "updated_at" timestamp DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS "audit_logs" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "level" text DEFAULT 'INFO' NOT NULL,
+  "category" text NOT NULL,
+  "actor_email" text DEFAULT 'anonymous' NOT NULL,
+  "ip_address" text DEFAULT '' NOT NULL,
+  "message" text NOT NULL,
+  "created_at" timestamp DEFAULT now()
+);

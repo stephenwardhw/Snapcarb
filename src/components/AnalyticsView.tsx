@@ -1,0 +1,295 @@
+import React, { useState } from 'react';
+import { Award, Flame, TrendingDown, Target } from 'lucide-react';
+import type { AnalyticsResponse } from '../types.ts';
+
+interface AnalyticsViewProps {
+  analytics: AnalyticsResponse | null;
+  days: number;
+  loading: boolean;
+  onChangeDays: (days: number) => void;
+}
+
+export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
+  analytics,
+  days,
+  loading,
+  onChangeDays,
+}) => {
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  if (loading || !analytics) {
+    return (
+      <div className="space-y-5">
+        <div className="h-10 w-64 bg-white rounded-xl border border-[#E2EBE4] animate-pulse" />
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-28 bg-white rounded-2xl border border-[#E2EBE4] animate-pulse" />
+          ))}
+        </div>
+        <div className="h-72 bg-white rounded-2xl border border-[#E2EBE4] animate-pulse" />
+      </div>
+    );
+  }
+
+  const { summary, dailySeries, netCarbsGoal, topFoods } = analytics;
+  const maxVal = Math.max(
+    netCarbsGoal * 1.35,
+    ...dailySeries.map((d) => d.netCarbs),
+    30
+  );
+  const activeDay = hoveredIdx !== null ? dailySeries[hoveredIdx] : null;
+
+  let insightMessage =
+    'Log meals for a few days to unlock personalized carb-trend coaching.';
+  if (summary.loggedDaysCount > 0) {
+    if (summary.adherenceRate >= 80) {
+      insightMessage = `Strong consistency: you stayed under your ${netCarbsGoal}g net carb limit on ${summary.daysOnTarget} of ${summary.loggedDaysCount} logged days (${summary.adherenceRate}%).`;
+    } else if (summary.adherenceRate >= 50) {
+      insightMessage = `Steady progress: ${summary.daysOnTarget} of ${summary.loggedDaysCount} logged days hit your ${netCarbsGoal}g net carb goal. Your average is ${summary.avgNetCarbs}g/day.`;
+    } else {
+      insightMessage = `Your average intake is ${summary.avgNetCarbs}g net carbs against a ${netCarbsGoal}g goal. Swapping one high-carb item for greens or healthy fats can bring you back into range.`;
+    }
+  }
+
+  const goalLineBottomPct = Math.min(96, (netCarbsGoal / maxVal) * 100);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="font-display text-2xl font-bold text-[#132A20]">
+            Low-Carb Progress &amp; Analytics
+          </h2>
+          <p className="text-sm text-[#527062]">{insightMessage}</p>
+        </div>
+
+        <div className="flex items-center gap-1 p-1 bg-white border border-[#E2EBE4] rounded-xl self-start">
+          {[7, 14, 30].map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => onChangeDays(d)}
+              className={`min-h-[38px] px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                days === d
+                  ? 'bg-[#132A20] text-white'
+                  : 'text-[#527062] hover:text-[#132A20]'
+              }`}
+            >
+              {d} Days
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 4-Card Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#527062]">
+            <span>Low-Carb Streak</span>
+            <Award className="w-4 h-4 text-[#15803D]" />
+          </div>
+          <p className="mt-2 font-mono text-2xl sm:text-3xl font-bold text-[#132A20] tabular-nums">
+            {summary.streakDays}d
+          </p>
+          <p className="mt-1 text-xs text-[#6B8779]">
+            Consecutive days ≤ {netCarbsGoal}g
+          </p>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#527062]">
+            <span>Goal Adherence</span>
+            <Target className="w-4 h-4 text-[#7C3AED]" />
+          </div>
+          <p className="mt-2 font-mono text-2xl sm:text-3xl font-bold text-[#132A20] tabular-nums">
+            {summary.adherenceRate}%
+          </p>
+          <p className="mt-1 text-xs text-[#6B8779] tabular-nums">
+            {summary.daysOnTarget} / {summary.loggedDaysCount} logged days
+          </p>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#527062]">
+            <span>Avg Net Carbs</span>
+            <TrendingDown className="w-4 h-4 text-[#15803D]" />
+          </div>
+          <p className="mt-2 font-mono text-2xl sm:text-3xl font-bold text-[#132A20] tabular-nums">
+            {summary.avgNetCarbs}g
+          </p>
+          <p className="mt-1 text-xs text-[#6B8779] tabular-nums">
+            Target {netCarbsGoal}g / day
+          </p>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#527062]">
+            <span>Avg Daily Energy</span>
+            <Flame className="w-4 h-4 text-[#EA580C]" />
+          </div>
+          <p className="mt-2 font-mono text-2xl sm:text-3xl font-bold text-[#132A20] tabular-nums">
+            {summary.avgCalories}
+          </p>
+          <p className="mt-1 text-xs text-[#6B8779] tabular-nums">
+            {summary.avgProtein}g P · {summary.avgFat}g F avg
+          </p>
+        </div>
+      </div>
+
+      {/* Net Carbs Trend Chart */}
+      <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5 sm:p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
+          <div>
+            <h3 className="font-display text-lg font-bold text-[#132A20]">
+              Daily Net Carbs vs. {netCarbsGoal}g Limit
+            </h3>
+            <p className="text-xs text-[#527062]">
+              Green bars are within your carb budget · Orange bars exceed your daily goal
+            </p>
+          </div>
+          {activeDay ? (
+            <div className="font-mono text-xs bg-[#F6FAF7] border border-[#E2EBE4] px-3 py-1.5 rounded-lg tabular-nums">
+              {activeDay.date}: <strong>{activeDay.netCarbs}g net</strong> · {activeDay.protein}g P · {activeDay.fat}g F · {activeDay.calories} kcal
+            </div>
+          ) : (
+            <div className="text-xs text-[#6B8779]">
+              Tap or hover a bar for daily totals
+            </div>
+          )}
+        </div>
+
+        <div className="relative h-56 flex items-end gap-1.5 sm:gap-2 pt-4 pb-6 border-b border-[#E2EBE4]">
+          {/* Dashed Goal Threshold Line */}
+          <div
+            className="absolute left-0 right-0 border-t-2 border-dashed border-[#132A20]/35 pointer-events-none z-10 flex justify-end"
+            style={{ bottom: `calc(${goalLineBottomPct}% + 24px)` }}
+          >
+            <span className="text-[10px] font-mono font-semibold text-[#132A20] bg-white/90 px-1.5 -mt-2.5 rounded">
+              Goal {netCarbsGoal}g
+            </span>
+          </div>
+
+          {dailySeries.map((day, idx) => {
+            const heightPct = day.hasLogs
+              ? Math.max(4, Math.min(100, (day.netCarbs / maxVal) * 100))
+              : 3;
+            const barColor = !day.hasLogs
+              ? 'bg-[#EDF5EF]'
+              : day.withinCarbGoal
+                ? 'bg-[#15803D] hover:bg-[#166534]'
+                : 'bg-[#EA580C] hover:bg-[#C2410C]';
+
+            return (
+              <button
+                key={day.date}
+                type="button"
+                onMouseEnter={() => setHoveredIdx(idx)}
+                onMouseLeave={() => setHoveredIdx(null)}
+                onClick={() => setHoveredIdx(idx)}
+                aria-label={`${day.date}: ${day.netCarbs}g net carbs`}
+                className="flex-1 h-full flex flex-col justify-end items-center group cursor-pointer focus:outline-none"
+              >
+                <div
+                  className={`w-full max-w-[28px] rounded-t-lg transition-all duration-150 ${barColor}`}
+                  style={{ height: `${heightPct}%` }}
+                />
+                <span className="mt-2 font-mono text-[10px] text-[#6B8779] tabular-nums">
+                  {days <= 14 || idx % 3 === 0 ? day.date.slice(8) : ''}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Bottom Split: Macro Energy Ratio + Top Foods */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-6 bg-white rounded-2xl border border-[#E2EBE4] p-5 sm:p-6 flex flex-col justify-between">
+          <div>
+            <h3 className="font-display text-lg font-bold text-[#132A20]">
+              Calorie Energy Split
+            </h3>
+            <p className="text-xs text-[#527062] mt-0.5">
+              Share of calories from fats, protein, and net carbs over the last {days} days
+            </p>
+
+            {summary.loggedDaysCount === 0 ? (
+              <p className="mt-6 text-sm text-[#6B8779]">
+                Log meals to see your macro energy distribution.
+              </p>
+            ) : (
+              <div className="mt-5 space-y-4">
+                <div className="h-5 rounded-full overflow-hidden flex bg-[#EDF5EF]">
+                  <div
+                    style={{ width: `${summary.macroEnergySplit.fatPct}%` }}
+                    className="bg-[#D97706] transition-all"
+                    title={`Fat ${summary.macroEnergySplit.fatPct}%`}
+                  />
+                  <div
+                    style={{ width: `${summary.macroEnergySplit.proteinPct}%` }}
+                    className="bg-[#7C3AED] transition-all"
+                    title={`Protein ${summary.macroEnergySplit.proteinPct}%`}
+                  />
+                  <div
+                    style={{ width: `${summary.macroEnergySplit.carbPct}%` }}
+                    className="bg-[#15803D] transition-all"
+                    title={`Net Carbs ${summary.macroEnergySplit.carbPct}%`}
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-3 text-center pt-2">
+                  <div className="p-3 rounded-xl bg-[#FEF3C7]/60">
+                    <span className="text-xs font-medium text-[#92400E]">Healthy Fats</span>
+                    <p className="font-mono text-lg font-bold text-[#92400E] tabular-nums">
+                      {summary.macroEnergySplit.fatPct}%
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#F3E8FF]/70">
+                    <span className="text-xs font-medium text-[#5B21B6]">Protein</span>
+                    <p className="font-mono text-lg font-bold text-[#5B21B6] tabular-nums">
+                      {summary.macroEnergySplit.proteinPct}%
+                    </p>
+                  </div>
+                  <div className="p-3 rounded-xl bg-[#DCFCE7]/70">
+                    <span className="text-xs font-medium text-[#166534]">Net Carbs</span>
+                    <p className="font-mono text-lg font-bold text-[#166534] tabular-nums">
+                      {summary.macroEnergySplit.carbPct}%
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="lg:col-span-6 bg-white rounded-2xl border border-[#E2EBE4] p-5 sm:p-6">
+          <h3 className="font-display text-lg font-bold text-[#132A20]">
+            Most Logged Foods ({days}d)
+          </h3>
+          <p className="text-xs text-[#527062] mt-0.5">
+            Your go-to meals and ingredients ranked by log frequency
+          </p>
+
+          {topFoods.length === 0 ? (
+            <p className="mt-6 text-sm text-[#6B8779]">
+              No logged foods in this period yet.
+            </p>
+          ) : (
+            <div className="mt-4 divide-y divide-[#EDF5EF]">
+              {topFoods.map((food) => (
+                <div key={food.name} className="py-2.5 flex items-center justify-between gap-3">
+                  <span className="text-sm font-medium text-[#132A20] truncate">
+                    {food.name}
+                  </span>
+                  <span className="font-mono text-xs text-[#527062] tabular-nums shrink-0">
+                    {food.count}× · {food.avgNetCarbs}g net avg
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
