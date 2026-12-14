@@ -10,6 +10,7 @@
     "start": "tsx server.ts",
     "preview": "vite preview",
     "db:push": "drizzle-kit push --config=src/db/drizzle.config.ts",
+    "db:grant": "node scripts/grant-db.mjs",
     "pm2:start": "pm2 start ecosystem.config.cjs --env production",
     "pm2:logs": "pm2 logs snapcarb",
     "clean": "rm -rf dist server.js",

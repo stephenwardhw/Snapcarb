@@ -4,6 +4,7 @@ import { ingredients, mealIngredients, meals, systemSettings, users } from './sc
 import { computeIngredientMacros, sumMacros } from '../lib/macros.ts';
 import { logPm2 } from '../lib/logger.ts';
 import { DEFAULT_LOCAL_VPN_CIDRS } from '../lib/networkGuard.ts';
+import { isPermissionDeniedError, tryGrantAppUserPrivileges } from './permissions.ts';
 
 let seedPromise: Promise<void> | null = null;
 
@@ -36,7 +37,24 @@ const STARTER_INGREDIENTS = [
 
 export async function ensureSeedData(): Promise<void> {
   if (!seedPromise) {
-    seedPromise = runSeed().catch((err) => {
+    seedPromise = (async () => {
+      try {
+        await runSeed();
+      } catch (err) {
+        if (isPermissionDeniedError(err)) {
+          const granted = await tryGrantAppUserPrivileges();
+          if (granted) {
+            await runSeed();
+            return;
+          }
+          const appUser = process.env['SQL_USER'] || 'snapcarb';
+          logPm2('WARN', 'SERVER', `PostgreSQL user "${appUser}" lacks permissions on schema/tables. Run "npm run db:grant" or grant privileges as postgres.`, {
+            code: '42501',
+          });
+        }
+        throw err;
+      }
+    })().catch((err) => {
       seedPromise = null;
       throw err;
     });

@@ -4,6 +4,7 @@ import { and, eq, ilike, ne } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { users } from '../db/schema.ts';
 import { ensureSeedData } from '../db/seed.ts';
+import { isPermissionDeniedError } from '../db/permissions.ts';
 import { extractClientIp } from '../lib/networkGuard.ts';
 import { logPm2, recordAuditEvent } from '../lib/logger.ts';
 import {
@@ -135,6 +136,13 @@ authRouter.post('/register', async (req, res) => {
     });
   } catch (error) {
     console.error('Registration failed:', error);
+    if (isPermissionDeniedError(error)) {
+      const appUser = process.env['SQL_USER'] || 'snapcarb';
+      res.status(500).json({
+        error: `Database user "${appUser}" lacks table permissions. Run "npm run db:grant" or grant privileges as a PostgreSQL admin.`,
+      });
+      return;
+    }
     res.status(500).json({ error: 'Unable to create account right now.' });
   }
 });
@@ -206,6 +214,13 @@ authRouter.post('/login', async (req, res) => {
     });
   } catch (error) {
     console.error('Login failed:', error);
+    if (isPermissionDeniedError(error)) {
+      const appUser = process.env['SQL_USER'] || 'snapcarb';
+      res.status(500).json({
+        error: `Database user "${appUser}" lacks table permissions. Run "npm run db:grant" or grant privileges as a PostgreSQL admin.`,
+      });
+      return;
+    }
     res.status(500).json({ error: 'Unable to sign in right now.' });
   }
 });

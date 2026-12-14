@@ -1,7 +1,10 @@
 import { defineConfig } from 'drizzle-kit';
 import * as dotenv from 'dotenv';
+import fs from 'fs';
+import path from 'path';
 
-dotenv.config();
+const envPath = path.resolve(process.cwd(), '.env');
+dotenv.config({ path: envPath, override: fs.existsSync(envPath) });
 
 const sqlHost = process.env['SQL_HOST'] || '127.0.0.1';
 const sqlDbName = process.env['SQL_DB_NAME'];

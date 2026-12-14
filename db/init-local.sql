@@ -124,3 +124,18 @@ CREATE TABLE IF NOT EXISTS "audit_logs" (
   "message" text NOT NULL,
   "created_at" timestamp DEFAULT now()
 );
+
+-- Grant schema, table, and sequence privileges to the application role (snapcarb).
+-- If your .env uses a different SQL_USER, replace 'snapcarb' below or run: npm run db:grant
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'snapcarb') THEN
+    GRANT USAGE, CREATE ON SCHEMA public TO snapcarb;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO snapcarb;
+    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO snapcarb;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO snapcarb;
+    ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO snapcarb;
+  END IF;
+END
+$$;
+
