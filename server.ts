@@ -1,7 +1,6 @@
 import express from 'express';
 import path from 'path';
 import dotenv from 'dotenv';
-import { createServer as createViteServer } from 'vite';
 import { apiRouter } from './src/routes/api.ts';
 import { adminRouter } from './src/routes/admin.ts';
 import { authRouter } from './src/routes/auth.ts';
@@ -24,6 +23,9 @@ async function startServer() {
   app.use('/api/auth', authRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api', apiRouter);
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found' });
+  });
 
   if (isProduction) {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -32,10 +34,44 @@ async function startServer() {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
+
+    // HMR is disabled in AI Studio; neutralize the WebSocket connect call and
+    // SendBeforeConnectError throws in /@vite/client while preserving
+    // updateStyle/createHotContext exports.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result) {
+          return next();
+        }
+        const sanitizedCode = result.code
+          .replace(
+            'else throw new SendBeforeConnectError("send was called before connect");',
+            'else return;',
+          )
+          .replace(
+            'else throw new SendBeforeConnectError("invoke was called before connect");',
+            'else return;',
+          )
+          .replace(
+            'transport.connect(createHMRHandler(handleMessage));',
+            '// HMR WebSocket disabled in AI Studio middleware mode',
+          )
+          .replace(
+            'setupForwardConsoleHandler(transport, forwardConsole);',
+            '// Console forwarding over HMR WebSocket disabled',
+          );
+        res.status(200).type('application/javascript').send(sanitizedCode);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   }
 
