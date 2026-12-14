@@ -166,7 +166,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
         if (!activeMeal) throw new Error('Create or choose a meal first.');
         await onLogMeal({
           mealId: activeMeal.id,
-          servings: Math.max(0.1, Number(servings) || 1),
+          servings: Math.max(0.01, Number(servings) || 1),
           mealSlot,
           logDate: selectedDate,
           notes,
@@ -175,7 +175,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
         if (!activeIng) throw new Error('Select an ingredient.');
         await onLogMeal({
           ingredientId: activeIng.id,
-          quantity: Math.max(0.1, Number(ingQty) || 1),
+          quantity: Math.max(0.01, Number(ingQty) || 1),
           unit: ingUnit,
           mealSlot,
           logDate: selectedDate,
@@ -501,8 +501,8 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                     </label>
                     <input
                       type="number"
-                      step="0.25"
-                      min="0.1"
+                      step="any"
+                      min="0.01"
                       value={servings}
                       onChange={(e) => setServings(e.target.value)}
                       className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm font-mono tabular-nums"
@@ -569,8 +569,8 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                       </label>
                       <input
                         type="number"
-                        step="0.25"
-                        min="0.1"
+                        step="any"
+                        min="0.01"
                         value={ingQty}
                         onChange={(e) => setIngQty(e.target.value)}
                         className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm font-mono tabular-nums"

@@ -324,7 +324,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
                 </label>
                 <input
                   type="number"
-                  step="0.5"
+                  step="any"
                   min="0.5"
                   value={servings}
                   onChange={(e) => setServings(e.target.value)}
@@ -391,8 +391,8 @@ export const MealsView: React.FC<MealsViewProps> = ({
                         <div className="flex items-center gap-2">
                           <input
                             type="number"
-                            step="0.25"
-                            min="0.1"
+                            step="any"
+                            min="0.01"
                             value={it.quantity}
                             onChange={(e) => {
                               const val = Number(e.target.value) || 0;

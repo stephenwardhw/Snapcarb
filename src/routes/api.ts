@@ -820,7 +820,7 @@ apiRouter.post('/logs', async (req: AuthRequest, res) => {
     const notes = String(req.body?.notes ?? '').trim().slice(0, 200);
 
     let entryName = '';
-    let servings = Math.max(0.1, Math.min(20, Number(req.body?.servings) || 1));
+    let servings = Math.max(0.01, Math.min(20, Number(req.body?.servings) || 1));
     let mealId: number | null = null;
     let ingredientId: number | null = null;
     let calories = 0;
@@ -875,7 +875,7 @@ apiRouter.post('/logs', async (req: AuthRequest, res) => {
         return;
       }
 
-      const quantity = Math.max(0.1, Number(req.body?.quantity) || 1);
+      const quantity = Math.max(0.01, Number(req.body?.quantity) || 1);
       const unit = String(req.body?.unit || ing.defaultUnit || 'g');
       const macros = computeIngredientMacros(ing, quantity, unit);
       ingredientId = ing.id;
