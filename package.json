@@ -1,10 +1,11 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.1",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
+    "prebuild": "node scripts/bump-build.mjs",
     "build": "vite build",
     "start": "tsx server.ts",
     "preview": "vite preview",

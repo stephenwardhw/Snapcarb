@@ -1,5 +1,7 @@
 import { Router } from 'express';
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { and, desc, eq, gte, ilike, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
@@ -40,8 +42,24 @@ function shiftDateIso(baseIso: string, deltaDays: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+const appVersion = (() => {
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')
+    ) as { version?: string };
+    return pkg.version || '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
+
 apiRouter.get('/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'snapcarb', timestamp: new Date().toISOString() });
+  res.json({
+    status: 'ok',
+    service: 'snapcarb',
+    version: appVersion,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 apiRouter.use(requireAuth);

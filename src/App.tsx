@@ -537,7 +537,9 @@ export default function App() {
               <div className="font-display text-lg font-bold text-[#132A20] leading-none">
                 SnapCarb
               </div>
-              <div className="text-xs text-[#527062] mt-1">Low-Carb Studio</div>
+              <div className="text-xs text-[#527062] mt-1">
+                Low-Carb Studio · <span className="font-mono">v{__APP_VERSION__}</span>
+              </div>
             </div>
           </div>
 
@@ -589,9 +591,14 @@ export default function App() {
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
         {/* Mobile Top Bar (compact <=52px) */}
         <header className="lg:hidden sticky top-0 z-30 h-[52px] bg-white/95 backdrop-blur-md border-b border-[#E2EBE4] px-4 flex items-center justify-between gap-4">
-          <span className="font-display text-lg font-bold text-[#132A20] whitespace-nowrap">
-            SnapCarb
-          </span>
+          <div className="flex items-baseline gap-2 min-w-0">
+            <span className="font-display text-lg font-bold text-[#132A20] whitespace-nowrap">
+              SnapCarb
+            </span>
+            <span className="font-mono text-[11px] font-medium text-[#527062] whitespace-nowrap">
+              v{__APP_VERSION__}
+            </span>
+          </div>
           <div className="flex items-center gap-2">
             <PWAInstallButton compact />
             {isAdmin && (

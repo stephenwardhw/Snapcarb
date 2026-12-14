@@ -270,7 +270,9 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
       <footer className="border-t border-[#E2EBE4] bg-white py-6">
         <div className="max-w-7xl mx-auto px-4 sm:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#527062]">
-          <span>SnapCarb Low-Carb Tracker</span>
+          <span>
+            SnapCarb Low-Carb Tracker · <span className="font-mono">Build v{__APP_VERSION__}</span>
+          </span>
           <span>PostgreSQL Accounts · Responsive Mobile &amp; Desktop · PM2 Ready</span>
         </div>
       </footer>

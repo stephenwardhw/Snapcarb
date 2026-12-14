@@ -1,4 +1,5 @@
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import { apiRouter } from './src/routes/api.ts';
@@ -7,7 +8,18 @@ import { authRouter } from './src/routes/auth.ts';
 import { networkRestrictionMiddleware } from './src/lib/networkGuard.ts';
 import { logPm2 } from './src/lib/logger.ts';
 
-dotenv.config();
+const envPath = path.resolve(process.cwd(), '.env');
+dotenv.config({ path: envPath, override: fs.existsSync(envPath) });
+
+const pkgPath = path.resolve(process.cwd(), 'package.json');
+const appVersion = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return pkg.version || '1.0.0';
+  } catch {
+    return '1.0.0';
+  }
+})();
 
 const PORT = Number(process.env['PORT']) || 3000;
 const isProduction = process.env['NODE_ENV'] === 'production';
@@ -76,7 +88,8 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    logPm2('INFO', 'SERVER', `SnapCarb server listening on http://0.0.0.0:${PORT}`, {
+    logPm2('INFO', 'SERVER', `SnapCarb v${appVersion} listening on http://0.0.0.0:${PORT}`, {
+      version: appVersion,
       mode: isProduction ? 'production' : 'development',
       pm2App: process.env['PM2_APP_NAME'] || 'snapcarb',
     });
