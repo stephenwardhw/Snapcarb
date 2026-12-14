@@ -33,6 +33,20 @@ export interface Ingredient {
   isGlobal: boolean;
 }
 
+export interface IngredientLookupResult {
+  matchedName: string;
+  category: string;
+  defaultUnit: string;
+  gramsPerUnit: number;
+  caloriesPer100g: number;
+  proteinPer100g: number;
+  fatPer100g: number;
+  totalCarbsPer100g: number;
+  fiberPer100g: number;
+  netCarbsPer100g: number;
+  source: string;
+}
+
 export interface MealIngredientItem {
   id?: number;
   ingredientId: number;

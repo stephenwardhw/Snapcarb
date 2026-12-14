@@ -5,15 +5,17 @@ import {
   Copy,
   Edit3,
   Globe,
+  Loader2,
   Lock,
   Plus,
   Search,
   Share2,
+  Sparkles,
   Trash2,
   UtensilsCrossed,
   X,
 } from 'lucide-react';
-import type { Ingredient, Meal } from '../types.ts';
+import type { Ingredient, IngredientLookupResult, Meal } from '../types.ts';
 import { computeIngredientMacros, roundMacro, sumMacros } from '../lib/macros.ts';
 
 interface MealsViewProps {
@@ -43,6 +45,7 @@ interface MealsViewProps {
     totalCarbsPer100g: number;
     fiberPer100g: number;
   }) => Promise<Ingredient>;
+  onLookupIngredient: (query: string) => Promise<IngredientLookupResult>;
 }
 
 interface DraftItem {
@@ -62,6 +65,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
   onToggleShare,
   onLogMealToday,
   onCreateIngredient,
+  onLookupIngredient,
 }) => {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | undefined>(undefined);
@@ -87,6 +91,10 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [ciFat, setCiFat] = useState('8');
   const [ciCarbs, setCiCarbs] = useState('2');
   const [ciFiber, setCiFiber] = useState('0');
+  const [ciLookingUp, setCiLookingUp] = useState(false);
+  const [ciSaving, setCiSaving] = useState(false);
+  const [ciLookupNote, setCiLookupNote] = useState<string | null>(null);
+  const [ciError, setCiError] = useState<string | null>(null);
 
   const filteredIngredients = useMemo(() => {
     const q = ingSearch.trim().toLowerCase();
@@ -199,23 +207,61 @@ export const MealsView: React.FC<MealsViewProps> = ({
     }
   };
 
+  const handleLookupCustomIng = async () => {
+    const query = ciName.trim();
+    if (query.length < 2) {
+      setCiError('Enter an ingredient name first (at least 2 characters).');
+      return;
+    }
+    setCiError(null);
+    setCiLookupNote(null);
+    setCiLookingUp(true);
+    try {
+      const result = await onLookupIngredient(query);
+      setCiCat(result.category);
+      setCiUnit(result.defaultUnit);
+      setCiGramsPerUnit(String(result.gramsPerUnit));
+      setCiCals(String(result.caloriesPer100g));
+      setCiProtein(String(result.proteinPer100g));
+      setCiFat(String(result.fatPer100g));
+      setCiCarbs(String(result.totalCarbsPer100g));
+      setCiFiber(String(result.fiberPer100g));
+      setCiLookupNote(
+        `Matched "${result.matchedName}" (${result.netCarbsPer100g}g net carbs / 100g via ${result.source})`
+      );
+    } catch (err) {
+      setCiError(err instanceof Error ? err.message : 'Unable to look up nutrition values.');
+    } finally {
+      setCiLookingUp(false);
+    }
+  };
+
   const handleCreateCustomIng = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ciName.trim()) return;
-    const created = await onCreateIngredient({
-      name: ciName.trim(),
-      category: ciCat,
-      defaultUnit: ciUnit,
-      gramsPerUnit: Number(ciGramsPerUnit) || 1,
-      caloriesPer100g: Number(ciCals) || 0,
-      proteinPer100g: Number(ciProtein) || 0,
-      fatPer100g: Number(ciFat) || 0,
-      totalCarbsPer100g: Number(ciCarbs) || 0,
-      fiberPer100g: Number(ciFiber) || 0,
-    });
-    addIngredientToDraft(created);
-    setCiName('');
-    setCustomIngOpen(false);
+    setCiError(null);
+    setCiSaving(true);
+    try {
+      const created = await onCreateIngredient({
+        name: ciName.trim(),
+        category: ciCat,
+        defaultUnit: ciUnit,
+        gramsPerUnit: Number(ciGramsPerUnit) || 1,
+        caloriesPer100g: Number(ciCals) || 0,
+        proteinPer100g: Number(ciProtein) || 0,
+        fatPer100g: Number(ciFat) || 0,
+        totalCarbsPer100g: Number(ciCarbs) || 0,
+        fiberPer100g: Number(ciFiber) || 0,
+      });
+      addIngredientToDraft(created);
+      setCiName('');
+      setCiLookupNote(null);
+      setCustomIngOpen(false);
+    } catch (err) {
+      setCiError(err instanceof Error ? err.message : 'Unable to save custom ingredient.');
+    } finally {
+      setCiSaving(false);
+    }
   };
 
   const copyShareCode = (code: string) => {
@@ -463,7 +509,11 @@ export const MealsView: React.FC<MealsViewProps> = ({
               </h3>
               <button
                 type="button"
-                onClick={() => setCustomIngOpen(true)}
+                onClick={() => {
+                  setCiError(null);
+                  setCiLookupNote(null);
+                  setCustomIngOpen(true);
+                }}
                 className="min-h-[38px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -528,7 +578,39 @@ export const MealsView: React.FC<MealsViewProps> = ({
               <form onSubmit={handleCreateCustomIng} className="mt-4 space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-[#476355] mb-1">Name</label>
-                  <input type="text" required value={ciName} onChange={(e) => setCiName(e.target.value)} placeholder="e.g. Macadamia Nuts" className="w-full min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] text-sm" />
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={ciName}
+                      onChange={(e) => setCiName(e.target.value)}
+                      placeholder="e.g. Macadamia Nuts"
+                      className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] text-sm"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleLookupCustomIng}
+                      disabled={ciLookingUp || !ciName.trim()}
+                      className="min-h-[42px] px-3.5 rounded-xl bg-[#EDF5EF] hover:bg-[#DCFCE7] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
+                    >
+                      {ciLookingUp ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Looking up...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Look Up Macros</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  {ciLookupNote && (
+                    <p className="mt-1.5 text-[11px] font-medium text-[#15803D]">
+                      {ciLookupNote}
+                    </p>
+                  )}
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -546,40 +628,55 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     </select>
                   </div>
                 </div>
-                {ciUnit === 'piece' && (
+                {ciUnit !== 'g' && (
                   <div>
-                    <label className="block text-xs font-semibold text-[#476355] mb-1">Grams per piece</label>
-                    <input type="number" step="0.1" value={ciGramsPerUnit} onChange={(e) => setCiGramsPerUnit(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] font-mono text-sm" />
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      Grams per {ciUnit}
+                    </label>
+                    <input type="number" step="any" min="0.1" value={ciGramsPerUnit} onChange={(e) => setCiGramsPerUnit(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] font-mono text-sm" />
                   </div>
                 )}
                 <div className="grid grid-cols-3 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-semibold text-[#476355] mb-1">kcal/100g</label>
-                    <input type="number" step="0.1" value={ciCals} onChange={(e) => setCiCals(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
+                    <input type="number" step="any" min="0" value={ciCals} onChange={(e) => setCiCals(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-[#476355] mb-1">Protein/100g</label>
-                    <input type="number" step="0.1" value={ciProtein} onChange={(e) => setCiProtein(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
+                    <input type="number" step="any" min="0" value={ciProtein} onChange={(e) => setCiProtein(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fat/100g</label>
-                    <input type="number" step="0.1" value={ciFat} onChange={(e) => setCiFat(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
+                    <input type="number" step="any" min="0" value={ciFat} onChange={(e) => setCiFat(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-[#476355] mb-1">Carbs/100g</label>
-                    <input type="number" step="0.1" value={ciCarbs} onChange={(e) => setCiCarbs(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
+                    <input type="number" step="any" min="0" value={ciCarbs} onChange={(e) => setCiCarbs(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
                   </div>
                   <div>
                     <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fiber/100g</label>
-                    <input type="number" step="0.1" value={ciFiber} onChange={(e) => setCiFiber(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
+                    <input type="number" step="any" min="0" value={ciFiber} onChange={(e) => setCiFiber(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
+                  </div>
+                  <div className="flex flex-col justify-end">
+                    <div className="min-h-[40px] px-2.5 rounded-lg bg-[#EDF5EF] flex flex-col justify-center">
+                      <span className="text-[10px] font-semibold text-[#527062] leading-none">Net/100g</span>
+                      <span className="font-mono text-xs font-bold text-[#15803D] tabular-nums mt-0.5">
+                        {roundMacro(Math.max(0, (Number(ciCarbs) || 0) - (Number(ciFiber) || 0)))}g
+                      </span>
+                    </div>
                   </div>
                 </div>
+                {ciError && (
+                  <p role="alert" className="text-xs font-medium text-[#DC2626]">
+                    {ciError}
+                  </p>
+                )}
                 <div className="flex justify-end gap-2 pt-2">
                   <button type="button" onClick={() => setCustomIngOpen(false)} className="min-h-[42px] px-4 rounded-xl border border-[#D4E2D7] text-sm font-semibold text-[#476355] cursor-pointer">
                     Cancel
                   </button>
-                  <button type="submit" className="min-h-[42px] px-4 rounded-xl bg-[#15803D] text-white text-sm font-semibold cursor-pointer">
-                    Save &amp; Add
+                  <button type="submit" disabled={ciSaving || ciLookingUp} className="min-h-[42px] px-4 rounded-xl bg-[#15803D] text-white text-sm font-semibold cursor-pointer disabled:opacity-60">
+                    {ciSaving ? 'Saving...' : 'Save & Add'}
                   </button>
                 </div>
               </form>

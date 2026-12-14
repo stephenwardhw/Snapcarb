@@ -30,6 +30,7 @@ import type {
   AnalyticsResponse,
   DailyLogEntry,
   Ingredient,
+  IngredientLookupResult,
   MacroGoals,
   MacroTotals,
   Meal,
@@ -382,6 +383,20 @@ export default function App() {
     return created;
   };
 
+  const handleLookupIngredient = async (
+    query: string
+  ): Promise<IngredientLookupResult> => {
+    const res = await authFetch('/api/ingredients/lookup', {
+      method: 'POST',
+      body: JSON.stringify({ query }),
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      throw new Error(body.error || 'Could not look up ingredient macros.');
+    }
+    return body.result as IngredientLookupResult;
+  };
+
   const handleCloneMeal = async (id: number) => {
     const res = await authFetch(`/api/meals/${id}/clone`, { method: 'POST' });
     if (res.ok) {
@@ -659,6 +674,7 @@ export default function App() {
               onToggleShare={handleToggleShare}
               onLogMealToday={handleQuickLogMeal}
               onCreateIngredient={handleCreateIngredient}
+              onLookupIngredient={handleLookupIngredient}
             />
           )}
 

@@ -25,6 +25,7 @@ import {
   isIpAllowed,
 } from '../lib/networkGuard.ts';
 import { logPm2, recordAuditEvent } from '../lib/logger.ts';
+import { lookupIngredientMacros } from '../lib/nutritionLookup.ts';
 
 export const apiRouter = Router();
 
@@ -234,6 +235,31 @@ apiRouter.get('/ingredients', async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('Failed to fetch ingredients:', error);
     res.status(500).json({ error: 'Unable to load ingredients.' });
+  }
+});
+
+apiRouter.post('/ingredients/lookup', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const query = String(req.body?.query ?? '').trim().slice(0, 100);
+    if (query.length < 2) {
+      res.status(400).json({ error: 'Enter at least 2 characters for the ingredient name.' });
+      return;
+    }
+
+    const result = await lookupIngredientMacros(query);
+    logPm2('INFO', 'MEAL', `Ingredient macro lookup by ${dbUser.email}: "${query}"`, {
+      source: result.source,
+      matchedName: result.matchedName,
+    });
+    res.json({ result });
+  } catch (error) {
+    const msg =
+      error instanceof Error
+        ? error.message
+        : 'Unable to look up ingredient nutrition data.';
+    logPm2('WARN', 'MEAL', `Ingredient lookup failed: ${msg}`);
+    res.status(502).json({ error: msg });
   }
 });
 
