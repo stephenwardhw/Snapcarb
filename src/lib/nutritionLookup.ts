@@ -151,10 +151,150 @@ interface OffProduct {
   nutriments?: Record<string, unknown>;
 }
 
+interface OpenFoodFactsConfig {
+  baseUrl: string;
+  userAgent: string;
+  userId: string;
+  password: string;
+  apiToken: string;
+}
+
+const DEFAULT_OFF_BASE_URL = 'https://world.openfoodfacts.org';
+let cachedOffSession: {
+  cacheKey: string;
+  cookie: string;
+  expiresAt: number;
+} | null = null;
+
+function getOpenFoodFactsConfig(): OpenFoodFactsConfig {
+  const rawBase = process.env['OPENFOODFACTS_BASE_URL']?.trim();
+  let baseUrl = DEFAULT_OFF_BASE_URL;
+  if (rawBase) {
+    try {
+      const parsed = new URL(rawBase);
+      if (parsed.protocol === 'https:') {
+        baseUrl = parsed.origin;
+      }
+    } catch {
+      baseUrl = DEFAULT_OFF_BASE_URL;
+    }
+  }
+
+  return {
+    baseUrl,
+    userAgent:
+      process.env['OPENFOODFACTS_USER_AGENT']?.trim() ||
+      'SnapCarb/1.0 (openfoodfacts-lookup)',
+    userId: (
+      process.env['OPENFOODFACTS_USER_ID'] ||
+      process.env['OPENFOODFACTS_USERNAME'] ||
+      process.env['OPENFOOD_USER'] ||
+      ''
+    ).trim(),
+    password: (
+      process.env['OPENFOODFACTS_PASSWORD'] ||
+      process.env['OPENFOOD_PASSWORD'] ||
+      ''
+    ).trim(),
+    apiToken: (
+      process.env['OPENFOODFACTS_API_TOKEN'] ||
+      process.env['OPENFOOD_API_KEY'] ||
+      ''
+    ).trim(),
+  };
+}
+
+async function getOpenFoodFactsSessionCookie(
+  cfg: OpenFoodFactsConfig
+): Promise<string | null> {
+  if (!cfg.userId || !cfg.password) return null;
+  let hostname = '';
+  try {
+    hostname = new URL(cfg.baseUrl).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (!hostname.endsWith('openfoodfacts.org')) {
+    return null;
+  }
+
+  const cacheKey = `${cfg.baseUrl}|${cfg.userId}`;
+  if (cachedOffSession && cachedOffSession.cacheKey === cacheKey && cachedOffSession.expiresAt > Date.now()) {
+    return cachedOffSession.cookie;
+  }
+
+  try {
+    const body = new URLSearchParams({
+      user_id: cfg.userId,
+      password: cfg.password,
+      jqm: '1',
+    });
+    const res = await fetch(`${cfg.baseUrl}/cgi/session.pl`, {
+      method: 'POST',
+      headers: {
+        'User-Agent': cfg.userAgent,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: body.toString(),
+      signal: AbortSignal.timeout(6000),
+    });
+
+    const rawCookies =
+      typeof res.headers.getSetCookie === 'function'
+        ? res.headers.getSetCookie()
+        : [res.headers.get('set-cookie') || ''].filter(Boolean);
+
+    const sessionCookie = rawCookies
+      .map((entry) => entry.split(';')[0]?.trim() || '')
+      .find((pair) => pair.startsWith('session='));
+
+    if (sessionCookie) {
+      cachedOffSession = {
+        cacheKey,
+        cookie: sessionCookie,
+        expiresAt: Date.now() + 6 * 60 * 60 * 1000,
+      };
+      return sessionCookie;
+    }
+  } catch {
+    // Non-fatal: fall back to Basic Auth / User-Agent headers
+  }
+  return null;
+}
+
+async function buildOpenFoodFactsRequest(pathAndQuery: string): Promise<{
+  url: string;
+  headers: Record<string, string>;
+}> {
+  const cfg = getOpenFoodFactsConfig();
+  const headers: Record<string, string> = {
+    'User-Agent': cfg.userAgent,
+    Accept: 'application/json',
+  };
+
+  if (cfg.apiToken) {
+    headers['Authorization'] = `Bearer ${cfg.apiToken}`;
+  } else if (cfg.userId && cfg.password) {
+    const encoded = Buffer.from(`${cfg.userId}:${cfg.password}`).toString('base64');
+    headers['Authorization'] = `Basic ${encoded}`;
+    const sessionCookie = await getOpenFoodFactsSessionCookie(cfg);
+    if (sessionCookie) {
+      headers['Cookie'] = sessionCookie;
+    }
+  }
+
+  return {
+    url: `${cfg.baseUrl}${pathAndQuery}`,
+    headers,
+  };
+}
+
 async function lookupWithOpenFoodFacts(query: string): Promise<IngredientLookupResult> {
-  const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(query)}&search_simple=1&action=process&json=1&page_size=5`;
+  const { url, headers } = await buildOpenFoodFactsRequest(
+    `/cgi/search.pl?search_terms=${encodeURIComponent(query)}&search_simple=1&action=process&json=1&page_size=5`
+  );
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'SnapCarb/1.0 (nutrition lookup)' },
+    headers,
     signal: AbortSignal.timeout(10000),
   });
 
@@ -345,9 +485,11 @@ export async function lookupIngredientByBarcode(
     throw new Error('Barcode must be 8 to 14 digits (EAN/UPC).');
   }
 
-  const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(cleanCode)}.json`;
+  const { url, headers } = await buildOpenFoodFactsRequest(
+    `/api/v2/product/${encodeURIComponent(cleanCode)}.json`
+  );
   const res = await fetch(url, {
-    headers: { 'User-Agent': 'SnapCarb/1.0 (barcode lookup)' },
+    headers,
     signal: AbortSignal.timeout(10000),
   });
 
