@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRightLeft,
   BookmarkCheck,
   Calendar,
   Camera,
@@ -55,6 +56,7 @@ interface DailyTrackerViewProps {
     logDate: string;
     notes?: string;
   }) => Promise<void>;
+  onMoveLog: (id: number, targetDate: string, targetSlot: string) => Promise<void>;
   onDeleteLog: (id: number) => Promise<void>;
   onSaveQuickItem: (payload: {
     name: string;
@@ -98,6 +100,12 @@ function buildWeekStrip(anchorDate: string) {
     days.push({ iso, dow, dayNum });
   }
   return days;
+}
+
+function shiftIsoDate(isoDate: string, deltaDays: number): string {
+  const d = new Date(`${isoDate}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
 }
 
 async function prepareImageForUpload(
@@ -160,6 +168,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   quickItems,
   loading,
   onLogMeal,
+  onMoveLog,
   onDeleteLog,
   onSaveQuickItem,
   onUpdateQuickItem,
@@ -206,6 +215,18 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   const [qiSaving, setQiSaving] = useState(false);
   const [qiScanning, setQiScanning] = useState(false);
   const [qiError, setQiError] = useState<string | null>(null);
+
+  // Move Entry Modal
+  const [movingEntry, setMovingEntry] = useState<DailyLogEntry | null>(null);
+  const [moveTargetDate, setMoveTargetDate] = useState(selectedDate);
+  const [moveTargetSlot, setMoveTargetSlot] = useState<string>('Lunch');
+  const [moveSubmitting, setMoveSubmitting] = useState(false);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const [movedBanner, setMovedBanner] = useState<{
+    entryName: string;
+    targetDate: string;
+    targetSlot: string;
+  } | null>(null);
 
   const weekDays = useMemo(() => buildWeekStrip(selectedDate), [selectedDate]);
   const allAvailableMeals = useMemo(() => {
@@ -506,6 +527,33 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     }
   };
 
+  const openMoveModal = (entry: DailyLogEntry) => {
+    setMovingEntry(entry);
+    setMoveTargetDate(entry.logDate);
+    setMoveTargetSlot(entry.mealSlot);
+    setMoveError(null);
+  };
+
+  const handleConfirmMove = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!movingEntry || !moveTargetDate) return;
+    setMoveError(null);
+    setMoveSubmitting(true);
+    try {
+      await onMoveLog(movingEntry.id, moveTargetDate, moveTargetSlot);
+      setMovedBanner({
+        entryName: movingEntry.entryName,
+        targetDate: moveTargetDate,
+        targetSlot: moveTargetSlot,
+      });
+      setMovingEntry(null);
+    } catch (err) {
+      setMoveError(err instanceof Error ? err.message : 'Unable to move item.');
+    } finally {
+      setMoveSubmitting(false);
+    }
+  };
+
   const progressBars = [
     ...(isCalorieFocus
       ? [
@@ -694,6 +742,41 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
         </div>
       </div>
 
+      {movedBanner && (
+        <div className="rounded-2xl bg-[#EDF5EF] border border-[#86EFAC] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-[#166534]">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>
+              Moved &ldquo;{movedBanner.entryName}&rdquo; to{' '}
+              <span className="font-mono font-semibold">{movedBanner.targetDate}</span> ({movedBanner.targetSlot}).
+            </span>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {movedBanner.targetDate !== selectedDate && (
+              <button
+                type="button"
+                onClick={() => {
+                  const dest = movedBanner.targetDate;
+                  setMovedBanner(null);
+                  onSelectDate(dest);
+                }}
+                className="min-h-[34px] px-3 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold cursor-pointer"
+              >
+                Go to {movedBanner.targetDate}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setMovedBanner(null)}
+              aria-label="Dismiss move notification"
+              className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center text-[#166534] hover:bg-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Meal Slot Log Feed */}
       {loading ? (
         <div className="bg-white rounded-2xl border border-[#E2EBE4] p-8 space-y-4">
@@ -756,9 +839,9 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                     {slotEntries.map((item) => (
                       <div
                         key={item.id}
-                        className="py-3 flex items-center justify-between gap-3"
+                        className="py-3 flex items-center justify-between gap-2"
                       >
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <p className="text-sm font-semibold text-[#132A20] truncate">
                             {item.entryName}
                           </p>
@@ -766,14 +849,26 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                             {item.netCarbs}g net · {item.protein}g P · {item.fat}g F · {item.calories} kcal
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteLog(item.id)}
-                          aria-label={`Remove ${item.entryName}`}
-                          className="min-h-[40px] min-w-[40px] rounded-lg flex items-center justify-center text-[#6B8779] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openMoveModal(item)}
+                            title="Move to another day or meal slot"
+                            aria-label={`Move ${item.entryName} to another day`}
+                            className="min-h-[38px] min-w-[38px] px-2 rounded-lg flex items-center justify-center gap-1 text-xs font-semibold text-[#476355] hover:text-[#15803D] hover:bg-[#EDF5EF] transition-colors cursor-pointer"
+                          >
+                            <ArrowRightLeft className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Move</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteLog(item.id)}
+                            aria-label={`Remove ${item.entryName}`}
+                            className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-[#6B8779] hover:text-[#DC2626] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1341,6 +1436,111 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Move Logged Entry to Another Day Modal */}
+      {movingEntry && (
+        <div
+          className="fixed inset-0 z-[58] bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Move food item to another day"
+        >
+          <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-3xl border border-[#E2EBE4] p-6 space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#EDF5EF]">
+              <div className="flex items-center gap-2">
+                <ArrowRightLeft className="w-4 h-4 text-[#15803D]" />
+                <h3 className="font-display text-lg font-bold text-[#132A20]">
+                  Move Food Entry
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMovingEntry(null)}
+                className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-[#527062] hover:bg-[#F6FAF7] cursor-pointer"
+                aria-label="Close move modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4]">
+              <p className="text-sm font-semibold text-[#132A20]">{movingEntry.entryName}</p>
+              <p className="text-xs font-mono text-[#527062] mt-0.5 tabular-nums">
+                Currently {movingEntry.logDate} ({movingEntry.mealSlot}) · {movingEntry.netCarbs}g net · {movingEntry.calories} kcal
+              </p>
+            </div>
+
+            <form onSubmit={handleConfirmMove} className="space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-xs font-semibold text-[#476355]">
+                    Target Day
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMoveTargetDate(shiftIsoDate(selectedDate, -1))}
+                      className="px-2 py-1 rounded-lg bg-[#F6FAF7] border border-[#D4E2D7] text-[11px] font-semibold text-[#132A20] hover:bg-[#EDF5EF] cursor-pointer"
+                    >
+                      Previous Day
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMoveTargetDate(shiftIsoDate(selectedDate, 1))}
+                      className="px-2 py-1 rounded-lg bg-[#F6FAF7] border border-[#D4E2D7] text-[11px] font-semibold text-[#132A20] hover:bg-[#EDF5EF] cursor-pointer"
+                    >
+                      Next Day
+                    </button>
+                  </div>
+                </div>
+                <input
+                  type="date"
+                  required
+                  value={moveTargetDate}
+                  onChange={(e) => setMoveTargetDate(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4E2D7] font-mono text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#476355] mb-1">
+                  Meal Slot
+                </label>
+                <select
+                  value={moveTargetSlot}
+                  onChange={(e) => setMoveTargetSlot(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
+                >
+                  {SLOTS.map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                </select>
+              </div>
+
+              {moveError && (
+                <p role="alert" className="text-xs font-medium text-[#DC2626]">{moveError}</p>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setMovingEntry(null)}
+                  className="min-h-[44px] px-4 rounded-xl border border-[#D4E2D7] text-sm font-semibold text-[#476355] hover:bg-[#F6FAF7] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={moveSubmitting}
+                  className="min-h-[44px] px-5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {moveSubmitting ? 'Moving...' : 'Move Item'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

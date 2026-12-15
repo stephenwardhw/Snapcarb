@@ -383,6 +383,22 @@ export default function App() {
     }
   };
 
+  const handleMoveLog = async (
+    id: number,
+    targetDate: string,
+    targetSlot: string
+  ) => {
+    const res = await authFetch(`/api/logs/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ logDate: targetDate, mealSlot: targetSlot }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || 'Could not move logged item.');
+    }
+    await Promise.all([loadLogsForDate(selectedDate), loadAnalytics(analyticsDays)]);
+  };
+
   const handleSaveMeal = async (payload: {
     id?: number;
     name: string;
@@ -832,6 +848,7 @@ export default function App() {
               quickItems={quickItems}
               loading={logsLoading}
               onLogMeal={handleLogMeal}
+              onMoveLog={handleMoveLog}
               onDeleteLog={handleDeleteLog}
               onSaveQuickItem={handleSaveQuickItem}
               onUpdateQuickItem={handleUpdateQuickItem}

@@ -17,6 +17,10 @@ import {
 } from '../db/schema.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import {
+  isPermissionDeniedError,
+  tryGrantAppUserPrivileges,
+} from '../db/permissions.ts';
+import {
   computeIngredientMacros,
   roundMacro,
   sumMacros,
@@ -1060,6 +1064,72 @@ apiRouter.post('/logs', async (req: AuthRequest, res) => {
   }
 });
 
+apiRouter.patch('/logs/:id', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const logId = Number(req.params.id);
+    if (!Number.isInteger(logId) || logId <= 0) {
+      res.status(400).json({ error: 'Invalid log ID.' });
+      return;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(dailyLogs)
+      .where(and(eq(dailyLogs.id, logId), eq(dailyLogs.userId, dbUser.id)))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: 'Log entry not found.' });
+      return;
+    }
+
+    const rawDate = req.body?.logDate;
+    let nextLogDate = existing.logDate;
+    if (rawDate !== undefined) {
+      if (typeof rawDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+        res.status(400).json({ error: 'Target date must be in YYYY-MM-DD format.' });
+        return;
+      }
+      const parsedDate = new Date(`${rawDate}T12:00:00Z`);
+      if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== rawDate) {
+        res.status(400).json({ error: 'Invalid target calendar date.' });
+        return;
+      }
+      nextLogDate = rawDate;
+    }
+
+    const rawSlot = req.body?.mealSlot;
+    let nextMealSlot = existing.mealSlot;
+    if (rawSlot !== undefined) {
+      if (!['Breakfast', 'Lunch', 'Dinner', 'Snack'].includes(String(rawSlot))) {
+        res.status(400).json({ error: 'Invalid meal slot.' });
+        return;
+      }
+      nextMealSlot = String(rawSlot);
+    }
+
+    const [updated] = await db
+      .update(dailyLogs)
+      .set({
+        logDate: nextLogDate,
+        mealSlot: nextMealSlot,
+      })
+      .where(and(eq(dailyLogs.id, logId), eq(dailyLogs.userId, dbUser.id)))
+      .returning();
+
+    logPm2(
+      'INFO',
+      'LOG',
+      `Moved log entry "${updated.entryName}" for ${dbUser.email} from ${existing.logDate} (${existing.mealSlot}) to ${updated.logDate} (${updated.mealSlot})`
+    );
+    res.json({ entry: updated });
+  } catch (error) {
+    console.error('Failed to move daily log:', error);
+    res.status(500).json({ error: 'Unable to move log entry.' });
+  }
+});
+
 apiRouter.delete('/logs/:id', async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
@@ -1276,36 +1346,52 @@ apiRouter.get('/analytics', async (req: AuthRequest, res) => {
 // ============================================================================
 
 apiRouter.get('/quick-items', async (req: AuthRequest, res) => {
-  try {
-    const dbUser = req.dbUser!;
-    const items = await db
+  const dbUser = req.dbUser!;
+  const runQuery = () =>
+    db
       .select()
       .from(quickItems)
       .where(eq(quickItems.userId, dbUser.id))
       .orderBy(asc(quickItems.name));
+
+  try {
+    const items = await runQuery();
     res.json({ quickItems: items });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      const granted = await tryGrantAppUserPrivileges();
+      if (granted) {
+        const items = await runQuery();
+        res.json({ quickItems: items });
+        return;
+      }
+      const appUser = process.env['SQL_USER'] || 'snapcarb';
+      res.status(500).json({
+        error: `Database user "${appUser}" lacks permissions on table "quick_items". Run "npm run db:grant" as a PostgreSQL admin.`,
+      });
+      return;
+    }
     console.error('Failed to fetch quick items:', error);
     res.status(500).json({ error: 'Unable to load quick items.' });
   }
 });
 
 apiRouter.post('/quick-items', async (req: AuthRequest, res) => {
-  try {
-    const dbUser = req.dbUser!;
-    const name = String(req.body?.name ?? '').trim().slice(0, 90);
-    if (!name) {
-      res.status(400).json({ error: 'Item name is required.' });
-      return;
-    }
-    const servingNote = String(req.body?.servingNote ?? '1 serving').trim().slice(0, 60) || '1 serving';
-    const calories = roundMacro(Math.max(0, Number(req.body?.calories) || 0));
-    const protein = roundMacro(Math.max(0, Number(req.body?.protein) || 0));
-    const fat = roundMacro(Math.max(0, Number(req.body?.fat) || 0));
-    const totalCarbs = roundMacro(Math.max(0, Number(req.body?.totalCarbs) || 0));
-    const fiber = roundMacro(Math.max(0, Math.min(totalCarbs, Number(req.body?.fiber) || 0)));
-    const netCarbs = roundMacro(Math.max(0, totalCarbs - fiber));
+  const dbUser = req.dbUser!;
+  const name = String(req.body?.name ?? '').trim().slice(0, 90);
+  if (!name) {
+    res.status(400).json({ error: 'Item name is required.' });
+    return;
+  }
+  const servingNote = String(req.body?.servingNote ?? '1 serving').trim().slice(0, 60) || '1 serving';
+  const calories = roundMacro(Math.max(0, Number(req.body?.calories) || 0));
+  const protein = roundMacro(Math.max(0, Number(req.body?.protein) || 0));
+  const fat = roundMacro(Math.max(0, Number(req.body?.fat) || 0));
+  const totalCarbs = roundMacro(Math.max(0, Number(req.body?.totalCarbs) || 0));
+  const fiber = roundMacro(Math.max(0, Math.min(totalCarbs, Number(req.body?.fiber) || 0)));
+  const netCarbs = roundMacro(Math.max(0, totalCarbs - fiber));
 
+  const runInsert = async () => {
     const [created] = await db
       .insert(quickItems)
       .values({
@@ -1320,10 +1406,28 @@ apiRouter.post('/quick-items', async (req: AuthRequest, res) => {
         netCarbs,
       })
       .returning();
+    return created;
+  };
 
+  try {
+    const created = await runInsert();
     logPm2('INFO', 'LOG', `Quick item saved by ${dbUser.email}: "${name}"`);
     res.status(201).json({ quickItem: created });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      const granted = await tryGrantAppUserPrivileges();
+      if (granted) {
+        const created = await runInsert();
+        logPm2('INFO', 'LOG', `Quick item saved by ${dbUser.email}: "${name}"`);
+        res.status(201).json({ quickItem: created });
+        return;
+      }
+      const appUser = process.env['SQL_USER'] || 'snapcarb';
+      res.status(500).json({
+        error: `Database user "${appUser}" lacks permissions on table "quick_items". Run "npm run db:grant" as a PostgreSQL admin.`,
+      });
+      return;
+    }
     console.error('Failed to save quick item:', error);
     res.status(500).json({ error: 'Unable to save quick item.' });
   }
@@ -1454,34 +1558,49 @@ apiRouter.post('/quick-items/parse-label', async (req: AuthRequest, res) => {
 // ============================================================================
 
 apiRouter.get('/weight-logs', async (req: AuthRequest, res) => {
-  try {
-    const dbUser = req.dbUser!;
-    const rows = await db
+  const dbUser = req.dbUser!;
+  const runQuery = () =>
+    db
       .select()
       .from(weightLogs)
       .where(eq(weightLogs.userId, dbUser.id))
       .orderBy(asc(weightLogs.logDate), asc(weightLogs.createdAt));
 
+  try {
+    const rows = await runQuery();
     res.json({ weightLogs: rows });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      const granted = await tryGrantAppUserPrivileges();
+      if (granted) {
+        const rows = await runQuery();
+        res.json({ weightLogs: rows });
+        return;
+      }
+      const appUser = process.env['SQL_USER'] || 'snapcarb';
+      res.status(500).json({
+        error: `Database user "${appUser}" lacks permissions on table "weight_logs". Run "npm run db:grant" as a PostgreSQL admin.`,
+      });
+      return;
+    }
     console.error('Failed to fetch weight logs:', error);
     res.status(500).json({ error: 'Unable to load weight progress.' });
   }
 });
 
 apiRouter.post('/weight-logs', async (req: AuthRequest, res) => {
-  try {
-    const dbUser = req.dbUser!;
-    const logDate =
-      typeof req.body?.logDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.logDate)
-        ? req.body.logDate
-        : getTodayIso();
-    const weightKg = Number(req.body?.weightKg);
-    if (!Number.isFinite(weightKg) || weightKg < 20 || weightKg > 450) {
-      res.status(400).json({ error: 'Enter a valid weight.' });
-      return;
-    }
+  const dbUser = req.dbUser!;
+  const logDate =
+    typeof req.body?.logDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.logDate)
+      ? req.body.logDate
+      : getTodayIso();
+  const weightKg = Number(req.body?.weightKg);
+  if (!Number.isFinite(weightKg) || weightKg < 20 || weightKg > 450) {
+    res.status(400).json({ error: 'Enter a valid weight.' });
+    return;
+  }
 
+  const runInsert = async () => {
     const [goal] = await db
       .select()
       .from(macroGoals)
@@ -1502,10 +1621,28 @@ apiRouter.post('/weight-logs', async (req: AuthRequest, res) => {
         notes,
       })
       .returning();
+    return created;
+  };
 
+  try {
+    const created = await runInsert();
     logPm2('INFO', 'GOAL', `Weight logged by ${dbUser.email} on ${logDate}: ${created.weightKg}kg`);
     res.status(201).json({ weightLog: created });
   } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      const granted = await tryGrantAppUserPrivileges();
+      if (granted) {
+        const created = await runInsert();
+        logPm2('INFO', 'GOAL', `Weight logged by ${dbUser.email} on ${logDate}: ${created.weightKg}kg`);
+        res.status(201).json({ weightLog: created });
+        return;
+      }
+      const appUser = process.env['SQL_USER'] || 'snapcarb';
+      res.status(500).json({
+        error: `Database user "${appUser}" lacks permissions on table "weight_logs". Run "npm run db:grant" as a PostgreSQL admin.`,
+      });
+      return;
+    }
     console.error('Failed to save weight log:', error);
     res.status(500).json({ error: 'Unable to save weight entry.' });
   }

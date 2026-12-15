@@ -1,6 +1,15 @@
 import { count, eq } from 'drizzle-orm';
 import { db } from './index.ts';
-import { ingredients, mealIngredients, meals, systemSettings, users } from './schema.ts';
+import {
+  ingredients,
+  mealIngredients,
+  meals,
+  passwordResetTokens,
+  quickItems,
+  systemSettings,
+  users,
+  weightLogs,
+} from './schema.ts';
 import { computeIngredientMacros, sumMacros } from '../lib/macros.ts';
 import { logPm2 } from '../lib/logger.ts';
 import { DEFAULT_LOCAL_VPN_CIDRS } from '../lib/networkGuard.ts';
@@ -63,6 +72,11 @@ export async function ensureSeedData(): Promise<void> {
 }
 
 async function runSeed(): Promise<void> {
+  // Probe core & recently added tables so missing GRANTs on new tables are detected early
+  await db.select({ id: quickItems.id }).from(quickItems).limit(1);
+  await db.select({ id: weightLogs.id }).from(weightLogs).limit(1);
+  await db.select({ id: passwordResetTokens.id }).from(passwordResetTokens).limit(1);
+
   const existingSettings = await db
     .select()
     .from(systemSettings)
