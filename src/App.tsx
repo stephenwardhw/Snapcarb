@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
   BarChart3,
@@ -12,8 +12,10 @@ import {
 import {
   auth,
   authFetch,
+  getHasCookieSession,
   getLocalSessionToken,
   logOut,
+  setHasCookieSession,
   setLocalSessionToken,
   signInWithGoogle,
 } from './lib/firebase.ts';
@@ -169,43 +171,91 @@ export default function App() {
     ]);
   }, [analyticsDays, loadAnalytics, loadLogsForDate, selectedDate]);
 
+  const loadWorkspaceRef = useRef(loadWorkspace);
+  loadWorkspaceRef.current = loadWorkspace;
+
   useEffect(() => {
     let active = true;
-    fetch('/api/auth/config')
-      .then((r) => (r.ok ? r.json() : null))
-      .then((cfg) => {
-        if (!active) return;
-        if (cfg) setAuthConfig(cfg);
-      })
-      .catch(() => {});
+    let unsub: (() => void) | null = null;
 
-    const unsub = onAuthStateChanged(auth, async (fbUser) => {
-      if (!active) return;
-      if (getLocalSessionToken()) {
-        setIsSignedIn(true);
-        setAuthReady(true);
-        return;
-      }
-      if (fbUser) {
-        setIsSignedIn(true);
-        setAuthReady(true);
-        try {
-          await loadWorkspace();
-        } catch (err) {
-          setAuthError(err instanceof Error ? err.message : 'Unable to load workspace.');
+    const initAuth = async () => {
+      try {
+        const [cfgRes, sessionRes] = await Promise.all([
+          fetch('/api/auth/config', { credentials: 'same-origin' }),
+          fetch('/api/auth/session', { credentials: 'same-origin' }),
+        ]);
+
+        if (!active) return;
+
+        if (cfgRes.ok) {
+          const cfg = await cfgRes.json();
+          if (active && cfg) setAuthConfig(cfg);
         }
-      } else {
-        setIsSignedIn(false);
-        setAuthReady(true);
-        setUserProfile(null);
+
+        if (sessionRes.status === 403) {
+          const body = await sessionRes.json().catch(() => ({}));
+          if (body.code === 'NETWORK_RESTRICTED') {
+            setNetworkBlockedMsg(body.error || 'Restricted to local network and VPN.');
+            setIsSignedIn(true);
+            setAuthReady(true);
+            return;
+          }
+        }
+
+        if (sessionRes.ok) {
+          const sessionData = await sessionRes.json();
+          if (active && sessionData?.authenticated) {
+            setHasCookieSession(true);
+            setIsSignedIn(true);
+            setAuthReady(true);
+            try {
+              await loadWorkspaceRef.current();
+            } catch (err) {
+              if (active) {
+                setAuthError(err instanceof Error ? err.message : 'Unable to load workspace.');
+              }
+            }
+            return;
+          }
+        }
+      } catch {
+        // Fall through to Firebase / unauthenticated state
       }
-    });
+
+      if (!active) return;
+
+      unsub = onAuthStateChanged(auth, async (fbUser) => {
+        if (!active) return;
+        if (getLocalSessionToken() || getHasCookieSession()) {
+          setIsSignedIn(true);
+          setAuthReady(true);
+          return;
+        }
+        if (fbUser) {
+          setIsSignedIn(true);
+          setAuthReady(true);
+          try {
+            await loadWorkspaceRef.current();
+          } catch (err) {
+            if (active) {
+              setAuthError(err instanceof Error ? err.message : 'Unable to load workspace.');
+            }
+          }
+        } else {
+          setIsSignedIn(false);
+          setAuthReady(true);
+          setUserProfile(null);
+        }
+      });
+    };
+
+    initAuth();
 
     return () => {
       active = false;
-      unsub();
+      unsub?.();
     };
-  }, [loadWorkspace]);
+  }, []);
 
   const handleLocalLogin = async (email: string, password: string) => {
     setSigningIn(true);
@@ -213,14 +263,19 @@ export default function App() {
     try {
       const res = await fetch('/api/auth/login', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SnapCarb',
+        },
         body: JSON.stringify({ email, password }),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Sign-in failed.');
       }
-      setLocalSessionToken(data.token);
+      setHasCookieSession(true);
+      setLocalSessionToken(data.token ?? null);
       setIsSignedIn(true);
       await loadWorkspace();
     } finally {
@@ -238,14 +293,19 @@ export default function App() {
     try {
       const res = await fetch('/api/auth/register', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'SnapCarb',
+        },
         body: JSON.stringify({ email, password, displayName }),
       });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data.error || 'Account creation failed.');
       }
-      setLocalSessionToken(data.token);
+      setHasCookieSession(true);
+      setLocalSessionToken(data.token ?? null);
       setAuthConfig((prev) => ({ ...prev, hasAdmin: true }));
       setIsSignedIn(true);
       await loadWorkspace();
@@ -270,6 +330,7 @@ export default function App() {
 
   const handleSignOut = async () => {
     await logOut();
+    setHasCookieSession(false);
     setLocalSessionToken(null);
     setIsSignedIn(false);
     setUserProfile(null);

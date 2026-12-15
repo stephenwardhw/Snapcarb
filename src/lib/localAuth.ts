@@ -1,24 +1,15 @@
 import crypto from 'crypto';
 import { promisify } from 'util';
+import type { Request, Response } from 'express';
 import { and, eq, gt } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { userSessions, users } from '../db/schema.ts';
 
 const scryptAsync = promisify(crypto.scrypt);
 
-declare global {
-  var _snapcarbSessionSecret: string | undefined;
-}
-
-function getSessionSecret(): string {
-  if (process.env['SESSION_SECRET'] && process.env['SESSION_SECRET'].length >= 16) {
-    return process.env['SESSION_SECRET'];
-  }
-  if (!global._snapcarbSessionSecret) {
-    global._snapcarbSessionSecret = crypto.randomBytes(32).toString('hex');
-  }
-  return global._snapcarbSessionSecret;
-}
+export const SESSION_COOKIE_NAME = 'snapcarb_session';
+const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const SESSION_RENEW_THRESHOLD_MS = 15 * 24 * 60 * 60 * 1000;
 
 export async function hashPassword(password: string): Promise<string> {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -40,11 +31,94 @@ export async function verifyPassword(
   return crypto.timingSafeEqual(expectedBuf, derived);
 }
 
+// Deterministic SHA-256 digest of a 256-bit CSPRNG token so sessions survive
+// server restarts, PM2 reloads, and application updates without invalidating DB rows.
 function hashSessionToken(rawToken: string): string {
-  return crypto
-    .createHmac('sha256', getSessionSecret())
-    .update(rawToken)
-    .digest('hex');
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function isHttpsRequest(req: Request): boolean {
+  if (req.secure) return true;
+  const proto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return proto === 'https';
+}
+
+export function setSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function clearSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function extractSessionTokenFromCookies(req: Request): string | null {
+  const header = req.headers.cookie;
+  if (!header) return null;
+  const pairs = header.split(';');
+  for (const pair of pairs) {
+    const idx = pair.indexOf('=');
+    if (idx <= 0) continue;
+    const name = pair.slice(0, idx).trim();
+    if (name === SESSION_COOKIE_NAME) {
+      const rawVal = pair.slice(idx + 1).trim();
+      try {
+        const decoded = decodeURIComponent(rawVal);
+        return decoded.startsWith('sc_') ? decoded : null;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+export function verifyCookieCsrf(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+    return true;
+  }
+  if (req.get('x-requested-with')) {
+    return true;
+  }
+  const origin = req.get('origin');
+  const host = req.get('x-forwarded-host') || req.get('host');
+  if (origin && host) {
+    try {
+      const originHost = new URL(origin).host;
+      if (originHost === host.split(',')[0].trim()) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export async function createLocalSession(
@@ -54,7 +128,7 @@ export async function createLocalSession(
 ): Promise<string> {
   const rawToken = crypto.randomBytes(32).toString('base64url');
   const tokenHash = hashSessionToken(rawToken);
-  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+  const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
 
   await db.insert(userSessions).values({
     userId,
@@ -67,9 +141,9 @@ export async function createLocalSession(
   return `sc_${rawToken}`;
 }
 
-export async function verifyLocalSessionToken(bearerToken: string) {
-  if (!bearerToken.startsWith('sc_')) return null;
-  const rawToken = bearerToken.slice(3).trim();
+export async function verifyLocalSessionToken(sessionToken: string) {
+  if (!sessionToken.startsWith('sc_')) return null;
+  const rawToken = sessionToken.slice(3).trim();
   if (!rawToken) return null;
 
   const tokenHash = hashSessionToken(rawToken);
@@ -78,6 +152,7 @@ export async function verifyLocalSessionToken(bearerToken: string) {
   const rows = await db
     .select({
       sessionId: userSessions.id,
+      expiresAt: userSessions.expiresAt,
       user: users,
     })
     .from(userSessions)
@@ -86,12 +161,26 @@ export async function verifyLocalSessionToken(bearerToken: string) {
     .limit(1);
 
   if (rows.length === 0) return null;
-  return rows[0].user;
+
+  // Sliding expiration: extend active sessions automatically so returning users stay signed in
+  const remainingMs = rows[0].expiresAt.getTime() - now.getTime();
+  let renewed = false;
+  if (remainingMs < SESSION_RENEW_THRESHOLD_MS) {
+    const nextExpiry = new Date(Date.now() + SESSION_TTL_MS);
+    await db
+      .update(userSessions)
+      .set({ expiresAt: nextExpiry })
+      .where(eq(userSessions.id, rows[0].sessionId))
+      .catch(() => {});
+    renewed = true;
+  }
+
+  return { user: rows[0].user, renewed };
 }
 
-export async function revokeLocalSession(bearerToken: string): Promise<void> {
-  if (!bearerToken.startsWith('sc_')) return;
-  const rawToken = bearerToken.slice(3).trim();
+export async function revokeLocalSession(sessionToken: string): Promise<void> {
+  if (!sessionToken.startsWith('sc_')) return;
+  const rawToken = sessionToken.slice(3).trim();
   if (!rawToken) return;
   const tokenHash = hashSessionToken(rawToken);
   await db.delete(userSessions).where(eq(userSessions.tokenHash, tokenHash));

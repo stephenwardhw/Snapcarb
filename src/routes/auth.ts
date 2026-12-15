@@ -8,10 +8,15 @@ import { isPermissionDeniedError } from '../db/permissions.ts';
 import { extractClientIp } from '../lib/networkGuard.ts';
 import { logPm2, recordAuditEvent } from '../lib/logger.ts';
 import {
+  clearSessionCookie,
   createLocalSession,
+  extractSessionTokenFromCookies,
   hashPassword,
   revokeAllUserSessions,
   revokeLocalSession,
+  setSessionCookie,
+  verifyCookieCsrf,
+  verifyLocalSessionToken,
   verifyPassword,
 } from '../lib/localAuth.ts';
 import {
@@ -46,6 +51,52 @@ authRouter.get('/config', async (_req, res) => {
       hasAdmin: true,
       allowRegistration: process.env['ALLOW_REGISTRATION'] !== 'false',
     });
+  }
+});
+
+authRouter.get('/session', async (req, res) => {
+  try {
+    const authHeader = req.headers.authorization;
+    const bearerToken =
+      authHeader && authHeader.startsWith('Bearer ')
+        ? authHeader.slice('Bearer '.length).trim()
+        : '';
+    const cookieToken = !bearerToken ? extractSessionTokenFromCookies(req) : null;
+    const token = bearerToken || cookieToken || '';
+    const isCookieAuth = Boolean(!bearerToken && cookieToken);
+
+    if (!token || !token.startsWith('sc_')) {
+      res.json({ authenticated: false });
+      return;
+    }
+
+    const verified = await verifyLocalSessionToken(token);
+    if (!verified || !verified.user.isActive) {
+      if (isCookieAuth) clearSessionCookie(req, res);
+      res.json({ authenticated: false });
+      return;
+    }
+
+    if (verified.renewed && isCookieAuth) {
+      setSessionCookie(req, res, token);
+    }
+
+    res.json({
+      authenticated: true,
+      user: {
+        id: verified.user.id,
+        uid: verified.user.uid,
+        email: verified.user.email,
+        displayName: verified.user.displayName,
+        role: verified.user.role,
+        isActive: verified.user.isActive,
+      },
+    });
+  } catch (error) {
+    logPm2('WARN', 'AUTH', 'Session check failed', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    res.json({ authenticated: false });
   }
 });
 
@@ -122,6 +173,8 @@ authRouter.post('/register', async (req, res) => {
       ipAddress: ip,
       message: `Local PostgreSQL account registered (${created.role}): ${created.email}`,
     });
+
+    setSessionCookie(req, res, token);
 
     res.status(201).json({
       token,
@@ -201,6 +254,8 @@ authRouter.post('/login', async (req, res) => {
       message: `Local PostgreSQL sign-in succeeded: ${user.email}`,
     });
 
+    setSessionCookie(req, res, token);
+
     res.json({
       token,
       user: {
@@ -227,10 +282,24 @@ authRouter.post('/login', async (req, res) => {
 
 authRouter.post('/logout', async (req, res) => {
   const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice('Bearer '.length).trim();
-    await revokeLocalSession(token);
+  const bearerToken =
+    authHeader && authHeader.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : '';
+  const cookieToken = extractSessionTokenFromCookies(req);
+
+  if (!bearerToken && cookieToken && !verifyCookieCsrf(req)) {
+    res.status(403).json({ error: 'Forbidden: Invalid request origin' });
+    return;
   }
+
+  if (bearerToken) {
+    await revokeLocalSession(bearerToken);
+  }
+  if (cookieToken && cookieToken !== bearerToken) {
+    await revokeLocalSession(cookieToken);
+  }
+  clearSessionCookie(req, res);
   res.json({ loggedOut: true });
 });
 
@@ -284,6 +353,8 @@ authRouter.post('/change-password', requireAuth, async (req: AuthRequest, res) =
       ipAddress: extractClientIp(req),
       message: `User changed PostgreSQL password: ${dbUser.email}`,
     });
+
+    setSessionCookie(req, res, token);
 
     res.json({ updated: true, token });
   } catch (error) {

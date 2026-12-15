@@ -7,7 +7,13 @@ import { macroGoals, systemSettings, users } from '../db/schema.ts';
 import { ensureSeedData } from '../db/seed.ts';
 import { extractClientIp } from '../lib/networkGuard.ts';
 import { logPm2, recordAuditEvent } from '../lib/logger.ts';
-import { verifyLocalSessionToken } from '../lib/localAuth.ts';
+import {
+  clearSessionCookie,
+  extractSessionTokenFromCookies,
+  setSessionCookie,
+  verifyCookieCsrf,
+  verifyLocalSessionToken,
+} from '../lib/localAuth.ts';
 
 export interface DbUser {
   id: number;
@@ -74,14 +80,21 @@ export const requireAuth = async (
   next: NextFunction
 ): Promise<void> => {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Unauthorized: Missing token' });
+  const bearerToken =
+    authHeader && authHeader.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : '';
+  const cookieToken = !bearerToken ? extractSessionTokenFromCookies(req) : null;
+  const token = bearerToken || cookieToken || '';
+  const isCookieAuth = Boolean(!bearerToken && cookieToken);
+
+  if (!token) {
+    res.status(401).json({ error: 'Unauthorized: Missing session' });
     return;
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    res.status(401).json({ error: 'Unauthorized: Empty token' });
+  if (isCookieAuth && !verifyCookieCsrf(req)) {
+    res.status(403).json({ error: 'Forbidden: Invalid request origin' });
     return;
   }
 
@@ -90,13 +103,20 @@ export const requireAuth = async (
 
     // 1. Primary path: PostgreSQL-backed local session token (sc_...)
     if (token.startsWith('sc_')) {
-      const localUser = await verifyLocalSessionToken(token);
-      if (!localUser) {
+      const verified = await verifyLocalSessionToken(token);
+      if (!verified) {
+        if (isCookieAuth) clearSessionCookie(req, res);
         res.status(401).json({ error: 'Unauthorized: Session expired or invalid' });
         return;
       }
 
+      const localUser = verified.user;
+      if (verified.renewed && isCookieAuth) {
+        setSessionCookie(req, res, token);
+      }
+
       if (!localUser.isActive) {
+        if (isCookieAuth) clearSessionCookie(req, res);
         logPm2('WARN', 'AUTH', `Suspended user attempted access: ${localUser.email}`, {
           ip: extractClientIp(req),
         });
