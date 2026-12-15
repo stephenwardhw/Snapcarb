@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
+  Copy,
   Globe,
+  KeyRound,
   Lock,
   Plus,
   RefreshCw,
@@ -100,6 +103,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [newUserRole, setNewUserRole] = useState<'user' | 'admin'>('user');
   const [resetUserId, setResetUserId] = useState<number | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState('');
+  const [generatingCodeForId, setGeneratingCodeForId] = useState<number | null>(null);
+  const [generatedResetCode, setGeneratedResetCode] = useState<{
+    userId: number;
+    email: string;
+    code: string;
+    expiresAt: string;
+  } | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   // New global ingredient form
   const [ingName, setIngName] = useState('');
@@ -217,6 +228,30 @@ export const AdminView: React.FC<AdminViewProps> = ({
     setResetUserId(null);
     setResetPasswordVal('');
     showNotice('Password reset and existing user sessions revoked.');
+  };
+
+  const handleGenerateResetCode = async (id: number) => {
+    setError(null);
+    setGeneratingCodeForId(id);
+    setCopiedCode(false);
+    try {
+      const res = await authFetch(`/api/admin/users/${id}/reset-code`, {
+        method: 'POST',
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(body.error || 'Unable to generate reset code.');
+        return;
+      }
+      setGeneratedResetCode({
+        userId: id,
+        email: body.email,
+        code: body.code,
+        expiresAt: body.expiresAt,
+      });
+    } finally {
+      setGeneratingCodeForId(null);
+    }
   };
 
   const moderateMeal = async (
@@ -464,6 +499,45 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </button>
           </form>
 
+          {generatedResetCode && (
+            <div className="bg-[#EDF5EF] border border-[#86EFAC] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#166534]">
+                  <KeyRound className="w-4 h-4" />
+                  <span>Single-Use Password Reset Code for {generatedResetCode.email}</span>
+                </div>
+                <p className="text-xs text-[#476355]">
+                  Share this code with the user to enter under &ldquo;Forgot password?&rdquo; on the sign-in screen. Expires{' '}
+                  {new Date(generatedResetCode.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <code className="px-3 py-2 rounded-xl bg-white border border-[#86EFAC] font-mono text-base font-bold tracking-widest text-[#132A20]">
+                  {generatedResetCode.code}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(generatedResetCode.code);
+                    setCopiedCode(true);
+                    setTimeout(() => setCopiedCode(false), 2000);
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedCode ? 'Copied' : 'Copy'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGeneratedResetCode(null)}
+                  className="min-h-[38px] px-2.5 rounded-xl border border-[#A7D7B8] text-xs font-semibold text-[#476355] hover:bg-white cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="bg-white rounded-2xl border border-[#E2EBE4] overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
@@ -529,6 +603,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
                             </div>
                           ) : (
                             <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={generatingCodeForId === u.id}
+                                onClick={() => handleGenerateResetCode(u.id)}
+                                className="min-h-[36px] px-2.5 rounded-lg border border-[#D4E2D7] text-xs font-semibold text-[#15803D] hover:bg-[#EDF5EF] cursor-pointer disabled:opacity-60"
+                              >
+                                {generatingCodeForId === u.id ? 'Issuing...' : 'Reset Code'}
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => {

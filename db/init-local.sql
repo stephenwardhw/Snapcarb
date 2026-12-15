@@ -33,13 +33,30 @@ CREATE TABLE IF NOT EXISTS "macro_goals" (
   "id" serial PRIMARY KEY NOT NULL,
   "user_id" integer NOT NULL UNIQUE REFERENCES "users"("id") ON DELETE CASCADE,
   "diet_mode" text DEFAULT 'keto' NOT NULL,
+  "goal_strategy" text DEFAULT 'carb_control' NOT NULL,
   "net_carbs_goal" double precision DEFAULT 25 NOT NULL,
   "protein_goal" double precision DEFAULT 110 NOT NULL,
   "fat_goal" double precision DEFAULT 130 NOT NULL,
   "calories_goal" double precision DEFAULT 1750 NOT NULL,
   "fiber_goal" double precision DEFAULT 25 NOT NULL,
+  "sex" text,
+  "age" integer,
+  "height_cm" double precision,
+  "weight_unit" text DEFAULT 'lbs' NOT NULL,
+  "target_weight_kg" double precision,
+  "activity_level" text DEFAULT 'moderate' NOT NULL,
+  "weight_goal_pace" text DEFAULT 'lose' NOT NULL,
   "updated_at" timestamp DEFAULT now()
 );
+
+ALTER TABLE "macro_goals" ADD COLUMN IF NOT EXISTS "goal_strategy" text DEFAULT 'carb_control' NOT NULL;
+ALTER TABLE "macro_goals" ADD COLUMN IF NOT EXISTS "sex" text;
+ALTER TABLE "macro_goals" ADD COLUMN IF NOT EXISTS "age" integer;
+ALTER TABLE "macro_goals" ADD COLUMN IF NOT EXISTS "height_cm" double precision;
+ALTER TABLE "macro_goals" ADD COLUMN IF NOT EXISTS "weight_unit" text DEFAULT 'lbs' NOT NULL;
+ALTER TABLE "macro_goals" ADD COLUMN IF NOT EXISTS "target_weight_kg" double precision;
+ALTER TABLE "macro_goals" ADD COLUMN IF NOT EXISTS "activity_level" text DEFAULT 'moderate' NOT NULL;
+ALTER TABLE "macro_goals" ADD COLUMN IF NOT EXISTS "weight_goal_pace" text DEFAULT 'lose' NOT NULL;
 
 CREATE TABLE IF NOT EXISTS "ingredients" (
   "id" serial PRIMARY KEY NOT NULL,
@@ -104,6 +121,41 @@ CREATE TABLE IF NOT EXISTS "daily_logs" (
   "fiber" double precision NOT NULL,
   "net_carbs" double precision NOT NULL,
   "notes" text DEFAULT '' NOT NULL,
+  "created_at" timestamp DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS "quick_items" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "user_id" integer NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "name" text NOT NULL,
+  "serving_note" text DEFAULT '1 serving' NOT NULL,
+  "calories" double precision DEFAULT 0 NOT NULL,
+  "protein" double precision DEFAULT 0 NOT NULL,
+  "fat" double precision DEFAULT 0 NOT NULL,
+  "total_carbs" double precision DEFAULT 0 NOT NULL,
+  "fiber" double precision DEFAULT 0 NOT NULL,
+  "net_carbs" double precision DEFAULT 0 NOT NULL,
+  "created_at" timestamp DEFAULT now(),
+  "updated_at" timestamp DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS "weight_logs" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "user_id" integer NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "log_date" text NOT NULL,
+  "weight_kg" double precision NOT NULL,
+  "bmi" double precision,
+  "notes" text DEFAULT '' NOT NULL,
+  "created_at" timestamp DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS "password_reset_tokens" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "user_id" integer NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "token_hash" text NOT NULL UNIQUE,
+  "created_by" text DEFAULT 'self' NOT NULL,
+  "expires_at" timestamp NOT NULL,
+  "used_at" timestamp,
   "created_at" timestamp DEFAULT now()
 );
 

@@ -1,17 +1,20 @@
 import { Router } from 'express';
 import crypto from 'crypto';
-import { and, eq, ilike, ne } from 'drizzle-orm';
+import { and, eq, gt, ilike, isNull, ne } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { users } from '../db/schema.ts';
+import { passwordResetTokens, users } from '../db/schema.ts';
 import { ensureSeedData } from '../db/seed.ts';
 import { isPermissionDeniedError } from '../db/permissions.ts';
 import { extractClientIp } from '../lib/networkGuard.ts';
 import { logPm2, recordAuditEvent } from '../lib/logger.ts';
+import { isSmtpConfigured, sendPasswordResetEmail } from '../lib/mailer.ts';
 import {
   clearSessionCookie,
   createLocalSession,
   extractSessionTokenFromCookies,
+  generatePasswordResetCode,
   hashPassword,
+  hashResetCode,
   revokeAllUserSessions,
   revokeLocalSession,
   setSessionCookie,
@@ -362,3 +365,158 @@ authRouter.post('/change-password', requireAuth, async (req: AuthRequest, res) =
     res.status(500).json({ error: 'Unable to update password.' });
   }
 });
+
+authRouter.post('/forgot-password', async (req, res) => {
+  try {
+    await ensureSeedData();
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const ip = extractClientIp(req);
+
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Enter a valid email address.' });
+      return;
+    }
+
+    const smtpEnabled = isSmtpConfigured();
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(ilike(users.email, email))
+      .limit(1);
+
+    if (user && user.isActive) {
+      const code = generatePasswordResetCode(8);
+      const tokenHash = hashResetCode(code);
+      const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+      await db
+        .update(passwordResetTokens)
+        .set({ usedAt: new Date() })
+        .where(
+          and(
+            eq(passwordResetTokens.userId, user.id),
+            isNull(passwordResetTokens.usedAt)
+          )
+        );
+
+      await db.insert(passwordResetTokens).values({
+        userId: user.id,
+        tokenHash,
+        createdBy: 'self',
+        expiresAt,
+      });
+
+      if (smtpEnabled) {
+        await sendPasswordResetEmail({
+          toEmail: user.email,
+          displayName: user.displayName,
+          code,
+          expiresMinutes: 30,
+        });
+      }
+
+      await recordAuditEvent({
+        level: 'SECURITY',
+        category: 'AUTH',
+        actorEmail: user.email,
+        ipAddress: ip,
+        message: `Password reset requested for ${user.email} (${smtpEnabled ? 'email dispatched' : 'awaiting admin recovery code'})`,
+      });
+    }
+
+    res.json({
+      requested: true,
+      smtpConfigured: smtpEnabled,
+      message: smtpEnabled
+        ? 'If an active account matches that email, a single-use reset code has been emailed (valid for 30 minutes).'
+        : 'If an active account matches that email, a reset request was recorded. Because SMTP email is not configured on this server, ask an administrator for a one-time Reset Code from the Admin Users panel.',
+    });
+  } catch (error) {
+    console.error('Forgot password request failed:', error);
+    res.status(500).json({ error: 'Unable to process password reset request right now.' });
+  }
+});
+
+authRouter.post('/reset-password', async (req, res) => {
+  try {
+    await ensureSeedData();
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const code = String(req.body?.code ?? '').trim().toUpperCase();
+    const newPassword = String(req.body?.newPassword ?? '');
+    const ip = extractClientIp(req);
+
+    if (!email || !code) {
+      res.status(400).json({ error: 'Email and reset code are required.' });
+      return;
+    }
+    if (newPassword.length < 8) {
+      res.status(400).json({ error: 'New password must be at least 8 characters long.' });
+      return;
+    }
+
+    const [user] = await db
+      .select()
+      .from(users)
+      .where(ilike(users.email, email))
+      .limit(1);
+
+    if (!user || !user.isActive) {
+      res.status(400).json({ error: 'Invalid or expired reset code.' });
+      return;
+    }
+
+    const codeHash = hashResetCode(code);
+    const now = new Date();
+    const [tokenRow] = await db
+      .select()
+      .from(passwordResetTokens)
+      .where(
+        and(
+          eq(passwordResetTokens.userId, user.id),
+          eq(passwordResetTokens.tokenHash, codeHash),
+          isNull(passwordResetTokens.usedAt),
+          gt(passwordResetTokens.expiresAt, now)
+        )
+      )
+      .limit(1);
+
+    if (!tokenRow) {
+      await recordAuditEvent({
+        level: 'WARN',
+        category: 'AUTH',
+        actorEmail: email,
+        ipAddress: ip,
+        message: `Invalid or expired password reset attempt for ${email}`,
+      });
+      res.status(400).json({ error: 'Invalid or expired reset code.' });
+      return;
+    }
+
+    const nextHash = await hashPassword(newPassword);
+    await db
+      .update(users)
+      .set({ passwordHash: nextHash })
+      .where(eq(users.id, user.id));
+
+    await db
+      .update(passwordResetTokens)
+      .set({ usedAt: now })
+      .where(eq(passwordResetTokens.id, tokenRow.id));
+
+    await revokeAllUserSessions(user.id);
+
+    await recordAuditEvent({
+      level: 'SECURITY',
+      category: 'AUTH',
+      actorEmail: user.email,
+      ipAddress: ip,
+      message: `Password successfully reset via single-use recovery code: ${user.email}`,
+    });
+
+    res.json({ reset: true });
+  } catch (error) {
+    console.error('Reset password failed:', error);
+    res.status(500).json({ error: 'Unable to reset password.' });
+  }
+});
+

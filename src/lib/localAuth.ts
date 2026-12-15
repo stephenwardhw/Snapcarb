@@ -189,3 +189,22 @@ export async function revokeLocalSession(sessionToken: string): Promise<void> {
 export async function revokeAllUserSessions(userId: number): Promise<void> {
   await db.delete(userSessions).where(eq(userSessions.userId, userId));
 }
+
+const RESET_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+export function generatePasswordResetCode(length = 8): string {
+  const bytes = crypto.randomBytes(length);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += RESET_ALPHABET[bytes[i] % RESET_ALPHABET.length];
+  }
+  return out;
+}
+
+export function hashResetCode(code: string): string {
+  return crypto
+    .createHash('sha256')
+    .update(code.trim().toUpperCase())
+    .digest('hex');
+}
+

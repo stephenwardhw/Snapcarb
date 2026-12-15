@@ -8,6 +8,7 @@ import {
   Loader2,
   Lock,
   Plus,
+  ScanBarcode,
   Search,
   Share2,
   Sparkles,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import type { Ingredient, IngredientLookupResult, Meal } from '../types.ts';
 import { computeIngredientMacros, roundMacro, sumMacros } from '../lib/macros.ts';
+import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
 
 interface MealsViewProps {
   meals: Meal[];
@@ -46,6 +48,7 @@ interface MealsViewProps {
     fiberPer100g: number;
   }) => Promise<Ingredient>;
   onLookupIngredient: (query: string) => Promise<IngredientLookupResult>;
+  onLookupBarcode: (code: string) => Promise<IngredientLookupResult>;
 }
 
 interface DraftItem {
@@ -66,6 +69,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
   onLogMealToday,
   onCreateIngredient,
   onLookupIngredient,
+  onLookupBarcode,
 }) => {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | undefined>(undefined);
@@ -95,6 +99,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [ciSaving, setCiSaving] = useState(false);
   const [ciLookupNote, setCiLookupNote] = useState<string | null>(null);
   const [ciError, setCiError] = useState<string | null>(null);
+  const [barcodeOpen, setBarcodeOpen] = useState(false);
 
   const filteredIngredients = useMemo(() => {
     const q = ingSearch.trim().toLowerCase();
@@ -207,6 +212,21 @@ export const MealsView: React.FC<MealsViewProps> = ({
     }
   };
 
+  const applyLookupToCustomIng = (result: IngredientLookupResult) => {
+    setCiName(result.matchedName);
+    setCiCat(result.category);
+    setCiUnit(result.defaultUnit);
+    setCiGramsPerUnit(String(result.gramsPerUnit));
+    setCiCals(String(result.caloriesPer100g));
+    setCiProtein(String(result.proteinPer100g));
+    setCiFat(String(result.fatPer100g));
+    setCiCarbs(String(result.totalCarbsPer100g));
+    setCiFiber(String(result.fiberPer100g));
+    setCiLookupNote(
+      `Matched "${result.matchedName}" (${result.netCarbsPer100g}g net carbs / 100g via ${result.source})`
+    );
+  };
+
   const handleLookupCustomIng = async () => {
     const query = ciName.trim();
     if (query.length < 2) {
@@ -218,22 +238,20 @@ export const MealsView: React.FC<MealsViewProps> = ({
     setCiLookingUp(true);
     try {
       const result = await onLookupIngredient(query);
-      setCiCat(result.category);
-      setCiUnit(result.defaultUnit);
-      setCiGramsPerUnit(String(result.gramsPerUnit));
-      setCiCals(String(result.caloriesPer100g));
-      setCiProtein(String(result.proteinPer100g));
-      setCiFat(String(result.fatPer100g));
-      setCiCarbs(String(result.totalCarbsPer100g));
-      setCiFiber(String(result.fiberPer100g));
-      setCiLookupNote(
-        `Matched "${result.matchedName}" (${result.netCarbsPer100g}g net carbs / 100g via ${result.source})`
-      );
+      applyLookupToCustomIng(result);
     } catch (err) {
       setCiError(err instanceof Error ? err.message : 'Unable to look up nutrition values.');
     } finally {
       setCiLookingUp(false);
     }
+  };
+
+  const handleBarcodeDetected = async (code: string) => {
+    setCiError(null);
+    setCiLookupNote(null);
+    setCustomIngOpen(true);
+    const result = await onLookupBarcode(code);
+    applyLookupToCustomIng(result);
   };
 
   const handleCreateCustomIng = async (e: React.FormEvent) => {
@@ -503,22 +521,36 @@ export const MealsView: React.FC<MealsViewProps> = ({
 
           {/* Right: Ingredient Catalog Picker */}
           <div className="lg:col-span-5 bg-white rounded-2xl border border-[#E2EBE4] p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-base font-bold text-[#132A20]">
                 Ingredient Pantry
               </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  setCiError(null);
-                  setCiLookupNote(null);
-                  setCustomIngOpen(true);
-                }}
-                className="min-h-[38px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Custom Food</span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCiError(null);
+                    setCiLookupNote(null);
+                    setBarcodeOpen(true);
+                  }}
+                  className="min-h-[38px] px-3 rounded-lg border border-[#A7D7B8] bg-white hover:bg-[#EDF5EF] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <ScanBarcode className="w-3.5 h-3.5" />
+                  <span>Scan Barcode</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCiError(null);
+                    setCiLookupNote(null);
+                    setCustomIngOpen(true);
+                  }}
+                  className="min-h-[38px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Custom Food</span>
+                </button>
+              </div>
             </div>
 
             <div className="relative">
@@ -577,7 +609,17 @@ export const MealsView: React.FC<MealsViewProps> = ({
 
               <form onSubmit={handleCreateCustomIng} className="mt-4 space-y-3">
                 <div>
-                  <label className="block text-xs font-semibold text-[#476355] mb-1">Name</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-[#476355]">Name</label>
+                    <button
+                      type="button"
+                      onClick={() => setBarcodeOpen(true)}
+                      className="text-xs font-semibold text-[#15803D] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <ScanBarcode className="w-3.5 h-3.5" />
+                      <span>Scan Barcode</span>
+                    </button>
+                  </div>
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
@@ -683,6 +725,11 @@ export const MealsView: React.FC<MealsViewProps> = ({
             </div>
           </div>
         )}
+        <BarcodeScannerModal
+          open={barcodeOpen}
+          onClose={() => setBarcodeOpen(false)}
+          onDetected={handleBarcodeDetected}
+        />
       </div>
     );
   }

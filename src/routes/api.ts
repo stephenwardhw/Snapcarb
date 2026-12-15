@@ -2,7 +2,7 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { and, desc, eq, gte, ilike, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, ilike, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   dailyLogs,
@@ -10,8 +10,10 @@ import {
   macroGoals,
   mealIngredients,
   meals,
+  quickItems,
   systemSettings,
   users,
+  weightLogs,
 } from '../db/schema.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import {
@@ -19,13 +21,18 @@ import {
   roundMacro,
   sumMacros,
 } from '../lib/macros.ts';
+import { calculateBmi, roundMetric } from '../lib/bodyMetrics.ts';
 import {
   extractClientIp,
   getEffectiveNetworkPolicy,
   isIpAllowed,
 } from '../lib/networkGuard.ts';
 import { logPm2, recordAuditEvent } from '../lib/logger.ts';
-import { lookupIngredientMacros } from '../lib/nutritionLookup.ts';
+import {
+  lookupIngredientByBarcode,
+  lookupIngredientMacros,
+  parseNutritionLabelImage,
+} from '../lib/nutritionLookup.ts';
 
 export const apiRouter = Router();
 
@@ -162,33 +169,83 @@ apiRouter.put('/goals', async (req: AuthRequest, res) => {
     const dietMode = ['keto', 'moderate', 'liberal', 'custom'].includes(req.body?.dietMode)
       ? String(req.body.dietMode)
       : 'custom';
-    const netCarbsGoal = Math.max(5, Math.min(300, Number(req.body?.netCarbsGoal) || 25));
+    const goalStrategy = [
+      'carb_control',
+      'calorie_control',
+      'high_protein',
+      'balanced',
+    ].includes(req.body?.goalStrategy)
+      ? String(req.body.goalStrategy)
+      : 'carb_control';
+
+    const netCarbsGoal = Math.max(5, Math.min(400, Number(req.body?.netCarbsGoal) || 25));
     const proteinGoal = Math.max(20, Math.min(400, Number(req.body?.proteinGoal) || 110));
     const fatGoal = Math.max(20, Math.min(400, Number(req.body?.fatGoal) || 130));
     const caloriesGoal = Math.max(800, Math.min(6000, Number(req.body?.caloriesGoal) || 1750));
     const fiberGoal = Math.max(5, Math.min(100, Number(req.body?.fiberGoal) || 25));
+
+    const sex = ['male', 'female', 'other'].includes(req.body?.sex)
+      ? String(req.body.sex)
+      : null;
+    const rawAge = Number(req.body?.age);
+    const age = Number.isFinite(rawAge) && rawAge >= 13 && rawAge <= 115 ? Math.round(rawAge) : null;
+    const rawHeightCm = Number(req.body?.heightCm);
+    const heightCm =
+      Number.isFinite(rawHeightCm) && rawHeightCm >= 90 && rawHeightCm <= 250
+        ? roundMetric(rawHeightCm, 1)
+        : null;
+    const weightUnit = req.body?.weightUnit === 'kg' ? 'kg' : 'lbs';
+    const rawTargetWeightKg = Number(req.body?.targetWeightKg);
+    const targetWeightKg =
+      Number.isFinite(rawTargetWeightKg) && rawTargetWeightKg >= 25 && rawTargetWeightKg <= 400
+        ? roundMetric(rawTargetWeightKg, 2)
+        : null;
+    const activityLevel = ['sedentary', 'light', 'moderate', 'active', 'very_active'].includes(
+      req.body?.activityLevel
+    )
+      ? String(req.body.activityLevel)
+      : 'moderate';
+    const weightGoalPace = ['lose', 'maintain', 'gain'].includes(req.body?.weightGoalPace)
+      ? String(req.body.weightGoalPace)
+      : 'lose';
 
     const [updated] = await db
       .insert(macroGoals)
       .values({
         userId: dbUser.id,
         dietMode,
+        goalStrategy,
         netCarbsGoal,
         proteinGoal,
         fatGoal,
         caloriesGoal,
         fiberGoal,
+        sex,
+        age,
+        heightCm,
+        weightUnit,
+        targetWeightKg,
+        activityLevel,
+        weightGoalPace,
         updatedAt: new Date(),
       })
       .onConflictDoUpdate({
         target: macroGoals.userId,
         set: {
           dietMode,
+          goalStrategy,
           netCarbsGoal,
           proteinGoal,
           fatGoal,
           caloriesGoal,
           fiberGoal,
+          sex,
+          age,
+          heightCm,
+          weightUnit,
+          targetWeightKg,
+          activityLevel,
+          weightGoalPace,
           updatedAt: new Date(),
         },
       })
@@ -196,6 +253,7 @@ apiRouter.put('/goals', async (req: AuthRequest, res) => {
 
     logPm2('INFO', 'GOAL', `Updated macro goals for ${dbUser.email}`, {
       dietMode,
+      goalStrategy,
       netCarbsGoal,
       proteinGoal,
       fatGoal,
@@ -260,6 +318,30 @@ apiRouter.post('/ingredients/lookup', async (req: AuthRequest, res) => {
         : 'Unable to look up ingredient nutrition data.';
     logPm2('WARN', 'MEAL', `Ingredient lookup failed: ${msg}`);
     res.status(502).json({ error: msg });
+  }
+});
+
+apiRouter.get('/ingredients/barcode/:code', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const code = String(req.params.code ?? '').trim();
+    if (!/^\d{8,14}$/.test(code)) {
+      res.status(400).json({ error: 'Barcode must be an 8 to 14 digit UPC/EAN number.' });
+      return;
+    }
+
+    const result = await lookupIngredientByBarcode(code);
+    logPm2('INFO', 'MEAL', `Barcode lookup by ${dbUser.email}: ${code}`, {
+      matchedName: result.matchedName,
+    });
+    res.json({ result });
+  } catch (error) {
+    const msg =
+      error instanceof Error
+        ? error.message
+        : 'Unable to look up that barcode right now.';
+    logPm2('WARN', 'MEAL', `Barcode lookup failed: ${msg}`);
+    res.status(404).json({ error: msg });
   }
 });
 
@@ -1020,6 +1102,8 @@ apiRouter.get('/analytics', async (req: AuthRequest, res) => {
       .limit(1);
 
     const netCarbsGoal = goal?.netCarbsGoal ?? 25;
+    const caloriesGoal = goal?.caloriesGoal ?? 1750;
+    const goalStrategy = goal?.goalStrategy ?? 'carb_control';
 
     const logs = await db
       .select()
@@ -1063,6 +1147,9 @@ apiRouter.get('/analytics', async (req: AuthRequest, res) => {
     for (let i = 0; i < days; i++) {
       const date = shiftDateIso(startDate, i);
       const agg = byDate.get(date);
+      const hasLogs = (agg?.count ?? 0) > 0;
+      const withinCarbGoal = hasLogs && (agg?.netCarbs ?? 0) <= netCarbsGoal;
+      const withinCalorieGoal = hasLogs && (agg?.calories ?? 0) <= caloriesGoal;
       dailySeries.push({
         date,
         netCarbs: agg?.netCarbs ?? 0,
@@ -1072,14 +1159,18 @@ apiRouter.get('/analytics', async (req: AuthRequest, res) => {
         fat: agg?.fat ?? 0,
         calories: agg?.calories ?? 0,
         entryCount: agg?.count ?? 0,
-        hasLogs: (agg?.count ?? 0) > 0,
-        withinCarbGoal: (agg?.count ?? 0) > 0 && (agg?.netCarbs ?? 0) <= netCarbsGoal,
+        hasLogs,
+        withinCarbGoal,
+        withinCalorieGoal,
       });
     }
 
     const loggedDays = dailySeries.filter((d) => d.hasLogs);
     const loggedDaysCount = loggedDays.length;
-    const daysOnTarget = loggedDays.filter((d) => d.withinCarbGoal).length;
+    const isCalorieFocus = goalStrategy === 'calorie_control';
+    const daysOnTarget = loggedDays.filter((d) =>
+      isCalorieFocus ? d.withinCalorieGoal : d.withinCarbGoal
+    ).length;
     const adherenceRate =
       loggedDaysCount > 0 ? Math.round((daysOnTarget / loggedDaysCount) * 100) : 0;
 
@@ -1100,14 +1191,16 @@ apiRouter.get('/analytics', async (req: AuthRequest, res) => {
         ? roundMacro(loggedDays.reduce((s, d) => s + d.fat, 0) / loggedDaysCount)
         : 0;
 
-    // Streak: consecutive logged days ending at today (or yesterday if today not logged yet) within net carb goal
     let streakDays = 0;
     const todayAgg = byDate.get(today);
     const streakStartOffset = todayAgg ? 0 : 1;
     for (let offset = streakStartOffset; offset < days; offset++) {
       const d = shiftDateIso(today, -offset);
       const agg = byDate.get(d);
-      if (agg && agg.count > 0 && agg.netCarbs <= netCarbsGoal) {
+      const hitGoal = isCalorieFocus
+        ? Boolean(agg && agg.count > 0 && agg.calories <= caloriesGoal)
+        : Boolean(agg && agg.count > 0 && agg.netCarbs <= netCarbsGoal);
+      if (hitGoal) {
         streakDays += 1;
       } else {
         break;
@@ -1133,7 +1226,6 @@ apiRouter.get('/analytics', async (req: AuthRequest, res) => {
           }
         : { fatPct: 0, proteinPct: 0, carbPct: 0 };
 
-    // Top logged items
     const itemCounts = new Map<string, { name: string; count: number; avgNetCarbs: number }>();
     for (const row of logs) {
       const existing = itemCounts.get(row.entryName);
@@ -1157,6 +1249,8 @@ apiRouter.get('/analytics', async (req: AuthRequest, res) => {
     res.json({
       days,
       netCarbsGoal,
+      caloriesGoal,
+      goalStrategy,
       summary: {
         streakDays,
         loggedDaysCount,
@@ -1174,5 +1268,271 @@ apiRouter.get('/analytics', async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('Failed to compute analytics:', error);
     res.status(500).json({ error: 'Unable to compute analytics.' });
+  }
+});
+
+// ============================================================================
+// Saved Quick Items (Reusable Non-Meal Foods + Nutrition Label AI Parser)
+// ============================================================================
+
+apiRouter.get('/quick-items', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const items = await db
+      .select()
+      .from(quickItems)
+      .where(eq(quickItems.userId, dbUser.id))
+      .orderBy(asc(quickItems.name));
+    res.json({ quickItems: items });
+  } catch (error) {
+    console.error('Failed to fetch quick items:', error);
+    res.status(500).json({ error: 'Unable to load quick items.' });
+  }
+});
+
+apiRouter.post('/quick-items', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const name = String(req.body?.name ?? '').trim().slice(0, 90);
+    if (!name) {
+      res.status(400).json({ error: 'Item name is required.' });
+      return;
+    }
+    const servingNote = String(req.body?.servingNote ?? '1 serving').trim().slice(0, 60) || '1 serving';
+    const calories = roundMacro(Math.max(0, Number(req.body?.calories) || 0));
+    const protein = roundMacro(Math.max(0, Number(req.body?.protein) || 0));
+    const fat = roundMacro(Math.max(0, Number(req.body?.fat) || 0));
+    const totalCarbs = roundMacro(Math.max(0, Number(req.body?.totalCarbs) || 0));
+    const fiber = roundMacro(Math.max(0, Math.min(totalCarbs, Number(req.body?.fiber) || 0)));
+    const netCarbs = roundMacro(Math.max(0, totalCarbs - fiber));
+
+    const [created] = await db
+      .insert(quickItems)
+      .values({
+        userId: dbUser.id,
+        name,
+        servingNote,
+        calories,
+        protein,
+        fat,
+        totalCarbs,
+        fiber,
+        netCarbs,
+      })
+      .returning();
+
+    logPm2('INFO', 'LOG', `Quick item saved by ${dbUser.email}: "${name}"`);
+    res.status(201).json({ quickItem: created });
+  } catch (error) {
+    console.error('Failed to save quick item:', error);
+    res.status(500).json({ error: 'Unable to save quick item.' });
+  }
+});
+
+apiRouter.put('/quick-items/:id', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid quick item ID.' });
+      return;
+    }
+
+    const name = String(req.body?.name ?? '').trim().slice(0, 90);
+    if (!name) {
+      res.status(400).json({ error: 'Item name is required.' });
+      return;
+    }
+    const servingNote = String(req.body?.servingNote ?? '1 serving').trim().slice(0, 60) || '1 serving';
+    const calories = roundMacro(Math.max(0, Number(req.body?.calories) || 0));
+    const protein = roundMacro(Math.max(0, Number(req.body?.protein) || 0));
+    const fat = roundMacro(Math.max(0, Number(req.body?.fat) || 0));
+    const totalCarbs = roundMacro(Math.max(0, Number(req.body?.totalCarbs) || 0));
+    const fiber = roundMacro(Math.max(0, Math.min(totalCarbs, Number(req.body?.fiber) || 0)));
+    const netCarbs = roundMacro(Math.max(0, totalCarbs - fiber));
+
+    const [updated] = await db
+      .update(quickItems)
+      .set({
+        name,
+        servingNote,
+        calories,
+        protein,
+        fat,
+        totalCarbs,
+        fiber,
+        netCarbs,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(quickItems.id, id), eq(quickItems.userId, dbUser.id)))
+      .returning();
+
+    if (!updated) {
+      res.status(404).json({ error: 'Quick item not found.' });
+      return;
+    }
+
+    res.json({ quickItem: updated });
+  } catch (error) {
+    console.error('Failed to update quick item:', error);
+    res.status(500).json({ error: 'Unable to update quick item.' });
+  }
+});
+
+apiRouter.delete('/quick-items/:id', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid quick item ID.' });
+      return;
+    }
+
+    const [deleted] = await db
+      .delete(quickItems)
+      .where(and(eq(quickItems.id, id), eq(quickItems.userId, dbUser.id)))
+      .returning();
+
+    if (!deleted) {
+      res.status(404).json({ error: 'Quick item not found.' });
+      return;
+    }
+
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error('Failed to delete quick item:', error);
+    res.status(500).json({ error: 'Unable to delete quick item.' });
+  }
+});
+
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+apiRouter.post('/quick-items/parse-label', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const rawBase64 = String(req.body?.imageBase64 ?? '').trim();
+    let mimeType = String(req.body?.mimeType ?? 'image/jpeg').trim().toLowerCase();
+
+    let cleanBase64 = rawBase64;
+    const dataUrlMatch = /^data:([^;]+);base64,(.+)$/i.exec(rawBase64);
+    if (dataUrlMatch) {
+      mimeType = dataUrlMatch[1].toLowerCase();
+      cleanBase64 = dataUrlMatch[2];
+    }
+
+    if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+      res.status(400).json({ error: 'Upload a JPEG, PNG, or WebP photo of a nutrition facts label.' });
+      return;
+    }
+
+    if (!cleanBase64 || cleanBase64.length < 32) {
+      res.status(400).json({ error: 'Image data is missing or empty.' });
+      return;
+    }
+
+    const decodedBytes = Buffer.from(cleanBase64, 'base64').byteLength;
+    if (decodedBytes > 6 * 1024 * 1024) {
+      res.status(413).json({ error: 'Label photo must be under 6 MB.' });
+      return;
+    }
+
+    const result = await parseNutritionLabelImage(cleanBase64, mimeType);
+    logPm2('INFO', 'LOG', `Nutrition label scanned by ${dbUser.email}: "${result.name}"`);
+    res.json({ result });
+  } catch (error) {
+    const msg =
+      error instanceof Error
+        ? error.message
+        : 'Unable to read nutrition facts from that photo.';
+    logPm2('WARN', 'LOG', `Nutrition label scan failed: ${msg}`);
+    res.status(502).json({ error: msg });
+  }
+});
+
+// ============================================================================
+// Body Weight & BMI Progress Tracking
+// ============================================================================
+
+apiRouter.get('/weight-logs', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const rows = await db
+      .select()
+      .from(weightLogs)
+      .where(eq(weightLogs.userId, dbUser.id))
+      .orderBy(asc(weightLogs.logDate), asc(weightLogs.createdAt));
+
+    res.json({ weightLogs: rows });
+  } catch (error) {
+    console.error('Failed to fetch weight logs:', error);
+    res.status(500).json({ error: 'Unable to load weight progress.' });
+  }
+});
+
+apiRouter.post('/weight-logs', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const logDate =
+      typeof req.body?.logDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.body.logDate)
+        ? req.body.logDate
+        : getTodayIso();
+    const weightKg = Number(req.body?.weightKg);
+    if (!Number.isFinite(weightKg) || weightKg < 20 || weightKg > 450) {
+      res.status(400).json({ error: 'Enter a valid weight.' });
+      return;
+    }
+
+    const [goal] = await db
+      .select()
+      .from(macroGoals)
+      .where(eq(macroGoals.userId, dbUser.id))
+      .limit(1);
+
+    const heightCm = Number(req.body?.heightCm) || goal?.heightCm || 0;
+    const bmiObj = heightCm > 0 ? calculateBmi(weightKg, heightCm) : null;
+    const notes = String(req.body?.notes ?? '').trim().slice(0, 160);
+
+    const [created] = await db
+      .insert(weightLogs)
+      .values({
+        userId: dbUser.id,
+        logDate,
+        weightKg: roundMetric(weightKg, 2),
+        bmi: bmiObj ? bmiObj.bmi : null,
+        notes,
+      })
+      .returning();
+
+    logPm2('INFO', 'GOAL', `Weight logged by ${dbUser.email} on ${logDate}: ${created.weightKg}kg`);
+    res.status(201).json({ weightLog: created });
+  } catch (error) {
+    console.error('Failed to save weight log:', error);
+    res.status(500).json({ error: 'Unable to save weight entry.' });
+  }
+});
+
+apiRouter.delete('/weight-logs/:id', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid weight log ID.' });
+      return;
+    }
+
+    const [deleted] = await db
+      .delete(weightLogs)
+      .where(and(eq(weightLogs.id, id), eq(weightLogs.userId, dbUser.id)))
+      .returning();
+
+    if (!deleted) {
+      res.status(404).json({ error: 'Weight entry not found.' });
+      return;
+    }
+
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error('Failed to delete weight log:', error);
+    res.status(500).json({ error: 'Unable to delete weight entry.' });
   }
 });

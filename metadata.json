@@ -1,6 +1,6 @@
 {
   "name": "SnapCarb",
   "description": "Playful low-carb diet and macro tracker with meal builders, community recipe sharing, daily analytics, and network-restricted admin controls.",
-  "requestFramePermissions": [],
+  "requestFramePermissions": ["camera"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -1,11 +1,16 @@
 import React, { useState } from 'react';
-import { Award, Flame, TrendingDown, Target } from 'lucide-react';
-import type { AnalyticsResponse } from '../types.ts';
+import { Award, Flame, Scale, Target, TrendingDown } from 'lucide-react';
+import type { AnalyticsResponse, WeightLogEntry } from '../types.ts';
+import { WeightTrendChart } from './WeightTrendChart.tsx';
 
 interface AnalyticsViewProps {
   analytics: AnalyticsResponse | null;
   days: number;
   loading: boolean;
+  weightLogs: WeightLogEntry[];
+  weightUnit: 'lbs' | 'kg';
+  targetWeightKg: number | null;
+  heightCm: number | null;
   onChangeDays: (days: number) => void;
 }
 
@@ -13,9 +18,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
   analytics,
   days,
   loading,
+  weightLogs,
+  weightUnit,
+  targetWeightKg,
+  heightCm,
   onChangeDays,
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [metricOverride, setMetricOverride] = useState<'auto' | 'carbs' | 'calories'>('auto');
 
   if (loading || !analytics) {
     return (
@@ -31,18 +41,37 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     );
   }
 
-  const { summary, dailySeries, netCarbsGoal, topFoods } = analytics;
+  const {
+    summary,
+    dailySeries,
+    netCarbsGoal,
+    caloriesGoal = 1750,
+    goalStrategy = 'carb_control',
+    topFoods,
+  } = analytics;
+
+  const isCalorieFocus =
+    metricOverride === 'calories' ||
+    (metricOverride === 'auto' && goalStrategy === 'calorie_control');
+
+  const activeGoal = isCalorieFocus ? caloriesGoal : netCarbsGoal;
   const maxVal = Math.max(
-    netCarbsGoal * 1.35,
-    ...dailySeries.map((d) => d.netCarbs),
-    30
+    activeGoal * 1.35,
+    ...dailySeries.map((d) => (isCalorieFocus ? d.calories : d.netCarbs)),
+    isCalorieFocus ? 1200 : 30
   );
   const activeDay = hoveredIdx !== null ? dailySeries[hoveredIdx] : null;
 
   let insightMessage =
-    'Log meals for a few days to unlock personalized carb-trend coaching.';
+    'Log meals for a few days to unlock personalized trend coaching.';
   if (summary.loggedDaysCount > 0) {
-    if (summary.adherenceRate >= 80) {
+    if (isCalorieFocus) {
+      if (summary.adherenceRate >= 80) {
+        insightMessage = `Strong consistency: you stayed within your ${caloriesGoal} kcal calorie budget on ${summary.daysOnTarget} of ${summary.loggedDaysCount} logged days (${summary.adherenceRate}%).`;
+      } else {
+        insightMessage = `Your average intake is ${summary.avgCalories} kcal/day against a ${caloriesGoal} kcal target (${summary.avgProtein}g protein avg).`;
+      }
+    } else if (summary.adherenceRate >= 80) {
       insightMessage = `Strong consistency: you stayed under your ${netCarbsGoal}g net carb limit on ${summary.daysOnTarget} of ${summary.loggedDaysCount} logged days (${summary.adherenceRate}%).`;
     } else if (summary.adherenceRate >= 50) {
       insightMessage = `Steady progress: ${summary.daysOnTarget} of ${summary.loggedDaysCount} logged days hit your ${netCarbsGoal}g net carb goal. Your average is ${summary.avgNetCarbs}g/day.`;
@@ -51,14 +80,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
     }
   }
 
-  const goalLineBottomPct = Math.min(96, (netCarbsGoal / maxVal) * 100);
+  const goalLineBottomPct = Math.min(96, (activeGoal / maxVal) * 100);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="font-display text-2xl font-bold text-[#132A20]">
-            Low-Carb Progress &amp; Analytics
+            Progress &amp; Analytics
           </h2>
           <p className="text-sm text-[#527062]">{insightMessage}</p>
         </div>
@@ -85,14 +114,14 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5">
           <div className="flex items-center justify-between text-xs font-semibold text-[#527062]">
-            <span>Low-Carb Streak</span>
+            <span>{isCalorieFocus ? 'Calorie Streak' : 'Low-Carb Streak'}</span>
             <Award className="w-4 h-4 text-[#15803D]" />
           </div>
           <p className="mt-2 font-mono text-2xl sm:text-3xl font-bold text-[#132A20] tabular-nums">
             {summary.streakDays}d
           </p>
           <p className="mt-1 text-xs text-[#6B8779]">
-            Consecutive days ≤ {netCarbsGoal}g
+            Consecutive days ≤ {isCalorieFocus ? `${caloriesGoal} kcal` : `${netCarbsGoal}g`}
           </p>
         </div>
 
@@ -131,51 +160,79 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             {summary.avgCalories}
           </p>
           <p className="mt-1 text-xs text-[#6B8779] tabular-nums">
-            {summary.avgProtein}g P · {summary.avgFat}g F avg
+            Target {caloriesGoal} kcal · {summary.avgProtein}g P avg
           </p>
         </div>
       </div>
 
-      {/* Net Carbs Trend Chart */}
+      {/* Net Carbs / Calories Trend Chart */}
       <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
           <div>
             <h3 className="font-display text-lg font-bold text-[#132A20]">
-              Daily Net Carbs vs. {netCarbsGoal}g Limit
+              {isCalorieFocus
+                ? `Daily Calories vs. ${caloriesGoal} kcal Budget`
+                : `Daily Net Carbs vs. ${netCarbsGoal}g Limit`}
             </h3>
             <p className="text-xs text-[#527062]">
-              Green bars are within your carb budget · Orange bars exceed your daily goal
+              Green bars are within your daily goal · Orange bars exceed your target
             </p>
           </div>
-          {activeDay ? (
-            <div className="font-mono text-xs bg-[#F6FAF7] border border-[#E2EBE4] px-3 py-1.5 rounded-lg tabular-nums">
-              {activeDay.date}: <strong>{activeDay.netCarbs}g net</strong> · {activeDay.protein}g P · {activeDay.fat}g F · {activeDay.calories} kcal
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-0.5 bg-[#F6FAF7] border border-[#E2EBE4] rounded-lg">
+              <button
+                type="button"
+                onClick={() => setMetricOverride('carbs')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                  !isCalorieFocus ? 'bg-white text-[#132A20] shadow-xs' : 'text-[#527062]'
+                }`}
+              >
+                Net Carbs
+              </button>
+              <button
+                type="button"
+                onClick={() => setMetricOverride('calories')}
+                className={`px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
+                  isCalorieFocus ? 'bg-white text-[#132A20] shadow-xs' : 'text-[#527062]'
+                }`}
+              >
+                Calories
+              </button>
             </div>
-          ) : (
-            <div className="text-xs text-[#6B8779]">
-              Tap or hover a bar for daily totals
-            </div>
-          )}
+
+            {activeDay ? (
+              <div className="font-mono text-xs bg-[#F6FAF7] border border-[#E2EBE4] px-3 py-1.5 rounded-lg tabular-nums">
+                {activeDay.date}: <strong>{activeDay.netCarbs}g net</strong> · {activeDay.protein}g P · {activeDay.fat}g F · {activeDay.calories} kcal
+              </div>
+            ) : (
+              <div className="text-xs text-[#6B8779]">
+                Tap or hover a bar for daily totals
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="relative h-56 flex items-end gap-1.5 sm:gap-2 pt-4 pb-6 border-b border-[#E2EBE4]">
-          {/* Dashed Goal Threshold Line */}
           <div
             className="absolute left-0 right-0 border-t-2 border-dashed border-[#132A20]/35 pointer-events-none z-10 flex justify-end"
             style={{ bottom: `calc(${goalLineBottomPct}% + 24px)` }}
           >
             <span className="text-[10px] font-mono font-semibold text-[#132A20] bg-white/90 px-1.5 -mt-2.5 rounded">
-              Goal {netCarbsGoal}g
+              Goal {isCalorieFocus ? `${caloriesGoal} kcal` : `${netCarbsGoal}g`}
             </span>
           </div>
 
           {dailySeries.map((day, idx) => {
+            const metricVal = isCalorieFocus ? day.calories : day.netCarbs;
+            const withinTarget = isCalorieFocus
+              ? (day.withinCalorieGoal ?? (day.hasLogs && day.calories <= caloriesGoal))
+              : day.withinCarbGoal;
             const heightPct = day.hasLogs
-              ? Math.max(4, Math.min(100, (day.netCarbs / maxVal) * 100))
+              ? Math.max(4, Math.min(100, (metricVal / maxVal) * 100))
               : 3;
             const barColor = !day.hasLogs
               ? 'bg-[#EDF5EF]'
-              : day.withinCarbGoal
+              : withinTarget
                 ? 'bg-[#15803D] hover:bg-[#166534]'
                 : 'bg-[#EA580C] hover:bg-[#C2410C]';
 
@@ -186,7 +243,7 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
                 onMouseEnter={() => setHoveredIdx(idx)}
                 onMouseLeave={() => setHoveredIdx(null)}
                 onClick={() => setHoveredIdx(idx)}
-                aria-label={`${day.date}: ${day.netCarbs}g net carbs`}
+                aria-label={`${day.date}: ${day.netCarbs}g net carbs, ${day.calories} kcal`}
                 className="flex-1 h-full flex flex-col justify-end items-center group cursor-pointer focus:outline-none"
               >
                 <div
@@ -200,6 +257,27 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
             );
           })}
         </div>
+      </div>
+
+      {/* Weight & BMI Progress Section */}
+      <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5 sm:p-6 space-y-4">
+        <div className="flex items-center gap-2.5">
+          <Scale className="w-5 h-5 text-[#15803D]" />
+          <div>
+            <h3 className="font-display text-lg font-bold text-[#132A20]">
+              Weight &amp; BMI Progress
+            </h3>
+            <p className="text-xs text-[#527062]">
+              Track weigh-ins and body composition progress in the Goals tab.
+            </p>
+          </div>
+        </div>
+        <WeightTrendChart
+          entries={weightLogs}
+          unit={weightUnit}
+          targetWeightKg={targetWeightKg}
+          heightCm={heightCm}
+        />
       </div>
 
       {/* Bottom Split: Macro Energy Ratio + Top Foods */}

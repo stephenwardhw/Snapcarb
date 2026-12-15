@@ -27,6 +27,7 @@ const isProduction = process.env['NODE_ENV'] === 'production';
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.use('/api/quick-items/parse-label', express.json({ limit: '8mb' }));
   app.use(express.json({ limit: '1mb' }));
 
   // Enforce configurable local network / VPN CIDR restrictions on API routes

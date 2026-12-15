@@ -35,22 +35,80 @@ export const LandingView: React.FC<LandingViewProps> = ({
 }) => {
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [mode, setMode] = useState<'login' | 'register'>(!hasAdmin && allowRegistration ? 'register' : 'login');
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>(
+    !hasAdmin && allowRegistration ? 'register' : 'login'
+  );
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [newPassword, setNewPassword] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [submittingReset, setSubmittingReset] = useState(false);
 
-  const openAuth = (targetMode: 'login' | 'register') => {
+  const openAuth = (targetMode: 'login' | 'register' | 'forgot' | 'reset') => {
     setMode(targetMode);
     setLocalError(null);
+    setInfoMessage(null);
     setAuthModalOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
+    setInfoMessage(null);
     try {
+      if (mode === 'forgot') {
+        setSubmittingReset(true);
+        const res = await fetch('/api/auth/forgot-password', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SnapCarb',
+          },
+          body: JSON.stringify({ email }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(body.error || 'Unable to request password reset.');
+        }
+        setInfoMessage(
+          body.message ||
+            'Reset request submitted. Enter your 8-character code below to set a new password.'
+        );
+        setMode('reset');
+        return;
+      }
+
+      if (mode === 'reset') {
+        setSubmittingReset(true);
+        const res = await fetch('/api/auth/reset-password', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'SnapCarb',
+          },
+          body: JSON.stringify({
+            email,
+            code: resetCode.trim().toUpperCase(),
+            newPassword,
+          }),
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(body.error || 'Unable to reset password.');
+        }
+        setResetCode('');
+        setNewPassword('');
+        setPassword('');
+        setMode('login');
+        setInfoMessage('Password reset! Sign in with your new password.');
+        return;
+      }
+
       if (mode === 'register') {
         await onLocalRegister(email, password, displayName);
       } else {
@@ -59,6 +117,8 @@ export const LandingView: React.FC<LandingViewProps> = ({
       setAuthModalOpen(false);
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setSubmittingReset(false);
     }
   };
 
@@ -277,7 +337,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
         </div>
       </footer>
 
-      {/* Local PostgreSQL Sign In / Register Modal */}
+      {/* Local PostgreSQL Sign In / Register / Password Recovery Modal */}
       {authModalOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
@@ -292,7 +352,13 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   <KeyRound className="w-4 h-4" />
                 </div>
                 <h3 className="font-display text-xl font-bold text-[#132A20]">
-                  {mode === 'register' ? 'Create Account' : 'Sign In'}
+                  {mode === 'register'
+                    ? 'Create Account'
+                    : mode === 'forgot'
+                      ? 'Recover Account'
+                      : mode === 'reset'
+                        ? 'Reset Password'
+                        : 'Sign In'}
                 </h3>
               </div>
               <button
@@ -305,13 +371,14 @@ export const LandingView: React.FC<LandingViewProps> = ({
               </button>
             </div>
 
-            {allowRegistration && (
+            {allowRegistration && (mode === 'login' || mode === 'register') && (
               <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4]">
                 <button
                   type="button"
                   onClick={() => {
                     setMode('login');
                     setLocalError(null);
+                    setInfoMessage(null);
                   }}
                   className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer ${
                     mode === 'login' ? 'bg-white text-[#132A20] shadow-xs' : 'text-[#527062]'
@@ -324,6 +391,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
                   onClick={() => {
                     setMode('register');
                     setLocalError(null);
+                    setInfoMessage(null);
                   }}
                   className={`min-h-[40px] rounded-lg text-xs font-semibold cursor-pointer ${
                     mode === 'register' ? 'bg-white text-[#132A20] shadow-xs' : 'text-[#527062]'
@@ -334,9 +402,43 @@ export const LandingView: React.FC<LandingViewProps> = ({
               </div>
             )}
 
+            {(mode === 'forgot' || mode === 'reset') && (
+              <div className="flex items-center justify-between text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode('login');
+                    setLocalError(null);
+                    setInfoMessage(null);
+                  }}
+                  className="font-semibold text-[#15803D] hover:underline cursor-pointer"
+                >
+                  ← Back to Sign In
+                </button>
+                {mode === 'forgot' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('reset');
+                      setLocalError(null);
+                    }}
+                    className="font-semibold text-[#476355] hover:text-[#132A20] hover:underline cursor-pointer"
+                  >
+                    I already have a code
+                  </button>
+                )}
+              </div>
+            )}
+
             {mode === 'register' && !hasAdmin && (
               <div className="p-3 rounded-xl bg-[#EDF5EF] border border-[#A7D7B8] text-xs text-[#166534] font-medium">
                 First-run setup: the first registered account automatically becomes the system Administrator.
+              </div>
+            )}
+
+            {infoMessage && (
+              <div className="p-3 rounded-xl bg-[#EDF5EF] border border-[#A7D7B8] text-xs text-[#166534] leading-relaxed">
+                {infoMessage}
               </div>
             )}
 
@@ -372,21 +474,79 @@ export const LandingView: React.FC<LandingViewProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#476355] mb-1">
-                  Password
-                </label>
-                <input
-                  type="password"
-                  required
-                  minLength={8}
-                  autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
-                  placeholder="Minimum 8 characters"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4E2D7] text-sm"
-                />
-              </div>
+              {(mode === 'login' || mode === 'register') && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-[#476355]">
+                      Password
+                    </label>
+                    {mode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('forgot');
+                          setPassword('');
+                          setLocalError(null);
+                          setInfoMessage(null);
+                        }}
+                        className="text-xs font-semibold text-[#15803D] hover:underline cursor-pointer"
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
+                    placeholder="Minimum 8 characters"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4E2D7] text-sm"
+                  />
+                </div>
+              )}
+
+              {mode === 'forgot' && (
+                <p className="text-xs text-[#527062] leading-relaxed">
+                  Enter your account email to request a single-use 8-character reset code (sent via email when SMTP is enabled, or issued by your administrator).
+                </p>
+              )}
+
+              {mode === 'reset' && (
+                <>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      8-Character Reset Code
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={16}
+                      placeholder="AB34CD78"
+                      value={resetCode}
+                      onChange={(e) => setResetCode(e.target.value.toUpperCase())}
+                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4E2D7] font-mono text-sm tracking-widest uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      New Password
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      placeholder="Minimum 8 characters"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4E2D7] text-sm"
+                    />
+                  </div>
+                </>
+              )}
 
               {displayError && (
                 <div role="alert" className="text-xs font-medium text-[#DC2626]">
@@ -396,18 +556,22 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
               <button
                 type="submit"
-                disabled={signingIn}
+                disabled={signingIn || submittingReset}
                 className="w-full min-h-[46px] rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
               >
-                {signingIn
+                {signingIn || submittingReset
                   ? 'Please wait...'
                   : mode === 'register'
                     ? 'Create Account & Start Tracking'
-                    : 'Sign In'}
+                    : mode === 'forgot'
+                      ? 'Request Reset Code'
+                      : mode === 'reset'
+                        ? 'Reset Password'
+                        : 'Sign In'}
               </button>
             </form>
 
-            {authMode === 'hybrid' && (
+            {authMode === 'hybrid' && (mode === 'login' || mode === 'register') && (
               <div className="pt-3 border-t border-[#EDF5EF]">
                 <button
                   type="button"

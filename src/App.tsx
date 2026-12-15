@@ -36,7 +36,10 @@ import type {
   MacroGoals,
   MacroTotals,
   Meal,
+  NutritionLabelResult,
+  QuickItem,
   UserProfile,
+  WeightLogEntry,
 } from './types.ts';
 
 type ActiveTab = 'today' | 'meals' | 'community' | 'analytics' | 'goals' | 'admin';
@@ -79,6 +82,8 @@ export default function App() {
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [meals, setMeals] = useState<Meal[]>([]);
   const [sharedMeals, setSharedMeals] = useState<Meal[]>([]);
+  const [quickItems, setQuickItems] = useState<QuickItem[]>([]);
+  const [weightLogs, setWeightLogs] = useState<WeightLogEntry[]>([]);
   const [dailyEntries, setDailyEntries] = useState<DailyLogEntry[]>([]);
   const [dailyTotals, setDailyTotals] = useState<MacroTotals>({
     calories: 0,
@@ -155,15 +160,19 @@ export default function App() {
     setAllowCommunitySharing(meData.appPolicy?.allowCommunitySharing !== false);
     setAnnouncement(meData.appPolicy?.announcement || '');
 
-    const [ingRes, mealsRes, sharedRes] = await Promise.all([
+    const [ingRes, mealsRes, sharedRes, quickRes, weightRes] = await Promise.all([
       authFetch('/api/ingredients'),
       authFetch('/api/meals'),
       authFetch('/api/meals/shared'),
+      authFetch('/api/quick-items'),
+      authFetch('/api/weight-logs'),
     ]);
 
     if (ingRes.ok) setIngredients((await ingRes.json()).ingredients ?? []);
     if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
     if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
+    if (quickRes.ok) setQuickItems((await quickRes.json()).quickItems ?? []);
+    if (weightRes.ok) setWeightLogs((await weightRes.json()).weightLogs ?? []);
 
     await Promise.all([
       loadLogsForDate(selectedDate),
@@ -458,6 +467,107 @@ export default function App() {
     return body.result as IngredientLookupResult;
   };
 
+  const handleLookupBarcode = async (
+    code: string
+  ): Promise<IngredientLookupResult> => {
+    const res = await authFetch(`/api/ingredients/barcode/${encodeURIComponent(code)}`);
+    const body = await res.json();
+    if (!res.ok) {
+      throw new Error(body.error || 'Could not look up that barcode.');
+    }
+    return body.result as IngredientLookupResult;
+  };
+
+  const handleSaveQuickItem = async (payload: {
+    name: string;
+    servingNote: string;
+    calories: number;
+    protein: number;
+    fat: number;
+    totalCarbs: number;
+    fiber: number;
+  }): Promise<QuickItem> => {
+    const res = await authFetch('/api/quick-items', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Could not save quick item.');
+    const created: QuickItem = body.quickItem;
+    setQuickItems((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
+    return created;
+  };
+
+  const handleUpdateQuickItem = async (
+    id: number,
+    payload: {
+      name: string;
+      servingNote: string;
+      calories: number;
+      protein: number;
+      fat: number;
+      totalCarbs: number;
+      fiber: number;
+    }
+  ): Promise<QuickItem> => {
+    const res = await authFetch(`/api/quick-items/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Could not update quick item.');
+    const updated: QuickItem = body.quickItem;
+    setQuickItems((prev) =>
+      prev.map((q) => (q.id === id ? updated : q)).sort((a, b) => a.name.localeCompare(b.name))
+    );
+    return updated;
+  };
+
+  const handleDeleteQuickItem = async (id: number) => {
+    const res = await authFetch(`/api/quick-items/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      setQuickItems((prev) => prev.filter((q) => q.id !== id));
+    }
+  };
+
+  const handleParseNutritionLabel = async (
+    imageBase64: string,
+    mimeType: string
+  ): Promise<NutritionLabelResult> => {
+    const res = await authFetch('/api/quick-items/parse-label', {
+      method: 'POST',
+      body: JSON.stringify({ imageBase64, mimeType }),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Could not read nutrition facts label.');
+    return body.result as NutritionLabelResult;
+  };
+
+  const handleAddWeightLog = async (payload: {
+    logDate: string;
+    weightKg: number;
+    heightCm?: number;
+    notes?: string;
+  }) => {
+    const res = await authFetch('/api/weight-logs', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Could not save weight entry.');
+    const weightRes = await authFetch('/api/weight-logs');
+    if (weightRes.ok) {
+      setWeightLogs((await weightRes.json()).weightLogs ?? []);
+    }
+  };
+
+  const handleDeleteWeightLog = async (id: number) => {
+    const res = await authFetch(`/api/weight-logs/${id}`, { method: 'DELETE' });
+    if (res.ok) {
+      setWeightLogs((prev) => prev.filter((w) => w.id !== id));
+    }
+  };
+
   const handleCloneMeal = async (id: number) => {
     const res = await authFetch(`/api/meals/${id}/clone`, { method: 'POST' });
     if (res.ok) {
@@ -719,9 +829,14 @@ export default function App() {
               meals={meals}
               sharedMeals={sharedMeals}
               ingredients={ingredients}
+              quickItems={quickItems}
               loading={logsLoading}
               onLogMeal={handleLogMeal}
               onDeleteLog={handleDeleteLog}
+              onSaveQuickItem={handleSaveQuickItem}
+              onUpdateQuickItem={handleUpdateQuickItem}
+              onDeleteQuickItem={handleDeleteQuickItem}
+              onParseNutritionLabel={handleParseNutritionLabel}
             />
           )}
 
@@ -736,6 +851,7 @@ export default function App() {
               onLogMealToday={handleQuickLogMeal}
               onCreateIngredient={handleCreateIngredient}
               onLookupIngredient={handleLookupIngredient}
+              onLookupBarcode={handleLookupBarcode}
             />
           )}
 
@@ -753,6 +869,10 @@ export default function App() {
               analytics={analytics}
               days={analyticsDays}
               loading={analyticsLoading}
+              weightLogs={weightLogs}
+              weightUnit={goals.weightUnit === 'kg' ? 'kg' : 'lbs'}
+              targetWeightKg={goals.targetWeightKg ?? null}
+              heightCm={goals.heightCm ?? null}
               onChangeDays={async (d) => {
                 setAnalyticsDays(d);
                 await loadAnalytics(d);
@@ -764,8 +884,11 @@ export default function App() {
             <GoalsView
               user={userProfile}
               goals={goals}
+              weightLogs={weightLogs}
               onSaveGoals={handleSaveGoals}
               onUpdateDisplayName={handleUpdateDisplayName}
+              onAddWeightLog={handleAddWeightLog}
+              onDeleteWeightLog={handleDeleteWeightLog}
             />
           )}
 

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { count, desc, eq, ilike, ne } from 'drizzle-orm';
+import { and, count, desc, eq, ilike, isNull, ne } from 'drizzle-orm';
 import crypto from 'crypto';
 import { db } from '../db/index.ts';
 import {
@@ -8,6 +8,7 @@ import {
   ingredients,
   mealIngredients,
   meals,
+  passwordResetTokens,
   systemSettings,
   userSessions,
   users,
@@ -26,7 +27,12 @@ import {
   isValidCidrOrIp,
 } from '../lib/networkGuard.ts';
 import { recordAuditEvent } from '../lib/logger.ts';
-import { hashPassword, revokeAllUserSessions } from '../lib/localAuth.ts';
+import {
+  generatePasswordResetCode,
+  hashPassword,
+  hashResetCode,
+  revokeAllUserSessions,
+} from '../lib/localAuth.ts';
 
 export const adminRouter = Router();
 
@@ -93,7 +99,7 @@ adminRouter.get('/users', async (_req: AuthRequest, res) => {
     const logMap = new Map(logCounts.map((l) => [l.userId, l.total]));
 
     res.json({
-      users: allUsers.map((u) => ({
+      users: allUsers.map(({ passwordHash: _ph, ...u }) => ({
         ...u,
         mealCount: mealMap.get(u.id) ?? 0,
         logCount: logMap.get(u.id) ?? 0,
@@ -155,7 +161,8 @@ adminRouter.patch('/users/:id', async (req: AuthRequest, res) => {
       message: `Admin updated user ${updated.email}: role=${nextRole}, active=${nextIsActive}`,
     });
 
-    res.json({ user: updated });
+    const { passwordHash: _ph, ...safeUpdated } = updated;
+    res.json({ user: safeUpdated });
   } catch (error) {
     console.error('Admin user update failed:', error);
     res.status(500).json({ error: 'Unable to update user.' });
@@ -212,7 +219,8 @@ adminRouter.post('/users', async (req: AuthRequest, res) => {
       message: `Admin created local PostgreSQL user ${created.email} (${role})`,
     });
 
-    res.status(201).json({ user: created });
+    const { passwordHash: _ph, ...safeCreated } = created;
+    res.status(201).json({ user: safeCreated });
   } catch (error) {
     console.error('Admin user creation failed:', error);
     res.status(500).json({ error: 'Unable to create user.' });
@@ -260,6 +268,66 @@ adminRouter.patch('/users/:id/password', async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('Admin password reset failed:', error);
     res.status(500).json({ error: 'Unable to reset password.' });
+  }
+});
+
+adminRouter.post('/users/:id/reset-code', async (req: AuthRequest, res) => {
+  try {
+    const actor = req.dbUser!;
+    const targetId = Number(req.params.id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+
+    const [targetUser] = await db
+      .select()
+      .from(users)
+      .where(eq(users.id, targetId))
+      .limit(1);
+
+    if (!targetUser) {
+      res.status(404).json({ error: 'User not found.' });
+      return;
+    }
+
+    const code = generatePasswordResetCode(8);
+    const tokenHash = hashResetCode(code);
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+    await db
+      .update(passwordResetTokens)
+      .set({ usedAt: new Date() })
+      .where(
+        and(
+          eq(passwordResetTokens.userId, targetId),
+          isNull(passwordResetTokens.usedAt)
+        )
+      );
+
+    await db.insert(passwordResetTokens).values({
+      userId: targetId,
+      tokenHash,
+      createdBy: actor.email,
+      expiresAt,
+    });
+
+    await recordAuditEvent({
+      level: 'SECURITY',
+      category: 'ADMIN',
+      actorEmail: actor.email,
+      ipAddress: extractClientIp(req),
+      message: `Admin generated single-use password reset code for ${targetUser.email}`,
+    });
+
+    res.json({
+      code,
+      email: targetUser.email,
+      expiresAt: expiresAt.toISOString(),
+    });
+  } catch (error) {
+    console.error('Admin reset code generation failed:', error);
+    res.status(500).json({ error: 'Unable to generate reset code.' });
   }
 });
 

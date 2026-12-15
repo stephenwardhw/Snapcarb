@@ -1,12 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  BookmarkCheck,
   Calendar,
+  Camera,
   CheckCircle2,
+  Edit3,
   Flame,
+  Loader2,
   Plus,
+  Search,
+  Sparkles,
   Trash2,
   Utensils,
-  AlertTriangle,
   X,
 } from 'lucide-react';
 import { MacroRing } from './MacroRing.tsx';
@@ -16,8 +22,11 @@ import type {
   MacroGoals,
   MacroTotals,
   Meal,
+  NutritionLabelResult,
+  QuickItem,
 } from '../types.ts';
 import { computeIngredientMacros, roundMacro } from '../lib/macros.ts';
+import { GOAL_STRATEGIES } from '../lib/bodyMetrics.ts';
 
 interface DailyTrackerViewProps {
   selectedDate: string;
@@ -28,6 +37,7 @@ interface DailyTrackerViewProps {
   meals: Meal[];
   sharedMeals: Meal[];
   ingredients: Ingredient[];
+  quickItems: QuickItem[];
   loading: boolean;
   onLogMeal: (payload: {
     mealId?: number;
@@ -46,6 +56,32 @@ interface DailyTrackerViewProps {
     notes?: string;
   }) => Promise<void>;
   onDeleteLog: (id: number) => Promise<void>;
+  onSaveQuickItem: (payload: {
+    name: string;
+    servingNote: string;
+    calories: number;
+    protein: number;
+    fat: number;
+    totalCarbs: number;
+    fiber: number;
+  }) => Promise<QuickItem>;
+  onUpdateQuickItem: (
+    id: number,
+    payload: {
+      name: string;
+      servingNote: string;
+      calories: number;
+      protein: number;
+      fat: number;
+      totalCarbs: number;
+      fiber: number;
+    }
+  ) => Promise<QuickItem>;
+  onDeleteQuickItem: (id: number) => Promise<void>;
+  onParseNutritionLabel: (
+    imageBase64: string,
+    mimeType: string
+  ) => Promise<NutritionLabelResult>;
 }
 
 const SLOTS = ['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const;
@@ -64,6 +100,54 @@ function buildWeekStrip(anchorDate: string) {
   return days;
 }
 
+async function prepareImageForUpload(
+  file: File
+): Promise<{ base64: string; mimeType: string }> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Failed to read selected image.'));
+    reader.readAsDataURL(file);
+  });
+
+  // Downscale oversized smartphone images via canvas for fast, reliable upload
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('Invalid image file.'));
+    el.src = dataUrl;
+  });
+
+  const maxDim = 1400;
+  let targetW = img.width;
+  let targetH = img.height;
+  if (targetW > maxDim || targetH > maxDim) {
+    const scale = maxDim / Math.max(targetW, targetH);
+    targetW = Math.round(targetW * scale);
+    targetH = Math.round(targetH * scale);
+  }
+
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    const commaIdx = dataUrl.indexOf(',');
+    return {
+      base64: commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl,
+      mimeType: file.type === 'image/png' || file.type === 'image/webp' ? file.type : 'image/jpeg',
+    };
+  }
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+  const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+  const compressedUrl = canvas.toDataURL(outMime, 0.85);
+  const commaIdx = compressedUrl.indexOf(',');
+  return {
+    base64: commaIdx >= 0 ? compressedUrl.slice(commaIdx + 1) : compressedUrl,
+    mimeType: outMime,
+  };
+}
+
 export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   selectedDate,
   onSelectDate,
@@ -73,27 +157,55 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   meals,
   sharedMeals,
   ingredients,
+  quickItems,
   loading,
   onLogMeal,
   onDeleteLog,
+  onSaveQuickItem,
+  onUpdateQuickItem,
+  onDeleteQuickItem,
+  onParseNutritionLabel,
 }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [logMode, setLogMode] = useState<'meal' | 'ingredient' | 'custom'>('meal');
   const [mealSlot, setMealSlot] = useState<string>('Lunch');
+  const [mealSearch, setMealSearch] = useState('');
   const [selectedMealId, setSelectedMealId] = useState<number>(0);
   const [servings, setServings] = useState<string>('1');
   const [selectedIngId, setSelectedIngId] = useState<number>(0);
   const [ingQty, setIngQty] = useState<string>('100');
   const [ingUnit, setIngUnit] = useState<string>('g');
+
+  // Quick Entry + Saved Quick Items + Label Scanner
+  const [selectedQuickItemId, setSelectedQuickItemId] = useState<number>(0);
   const [customName, setCustomName] = useState('');
+  const [customServingNote, setCustomServingNote] = useState('1 serving');
   const [customCals, setCustomCals] = useState('250');
   const [customProtein, setCustomProtein] = useState('20');
   const [customFat, setCustomFat] = useState('16');
   const [customTotalCarbs, setCustomTotalCarbs] = useState('4');
   const [customFiber, setCustomFiber] = useState('1');
+  const [saveAsQuickItem, setSaveAsQuickItem] = useState(false);
+  const [labelScanning, setLabelScanning] = useState(false);
+  const [labelScanNote, setLabelScanNote] = useState<string | null>(null);
+
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+
+  // Quick Items Manager Modal
+  const [manageQuickOpen, setManageQuickOpen] = useState(false);
+  const [editingQuickId, setEditingQuickId] = useState<number | null>(null);
+  const [qiName, setQiName] = useState('');
+  const [qiServing, setQiServing] = useState('1 serving');
+  const [qiCals, setQiCals] = useState('0');
+  const [qiProtein, setQiProtein] = useState('0');
+  const [qiFat, setQiFat] = useState('0');
+  const [qiCarbs, setQiCarbs] = useState('0');
+  const [qiFiber, setQiFiber] = useState('0');
+  const [qiSaving, setQiSaving] = useState(false);
+  const [qiScanning, setQiScanning] = useState(false);
+  const [qiError, setQiError] = useState<string | null>(null);
 
   const weekDays = useMemo(() => buildWeekStrip(selectedDate), [selectedDate]);
   const allAvailableMeals = useMemo(() => {
@@ -101,7 +213,19 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     return [...meals, ...sharedMeals.filter((m) => !myIds.has(m.id))];
   }, [meals, sharedMeals]);
 
-  const activeMeal = allAvailableMeals.find((m) => m.id === selectedMealId) ?? allAvailableMeals[0];
+  const filteredMeals = useMemo(() => {
+    const q = mealSearch.trim().toLowerCase();
+    if (!q) return allAvailableMeals;
+    return allAvailableMeals.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        m.category.toLowerCase().includes(q) ||
+        m.description.toLowerCase().includes(q)
+    );
+  }, [allAvailableMeals, mealSearch]);
+
+  const activeMeal =
+    filteredMeals.find((m) => m.id === selectedMealId) ?? filteredMeals[0];
   const activeIng = ingredients.find((i) => i.id === selectedIngId) ?? ingredients[0];
 
   const previewMacros = useMemo(() => {
@@ -131,20 +255,50 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       fat: roundMacro(Number(customFat) || 0),
       calories: roundMacro(Number(customCals) || 0),
     };
-  }, [logMode, activeMeal, servings, activeIng, ingQty, ingUnit, customTotalCarbs, customFiber, customProtein, customFat, customCals]);
+  }, [
+    logMode,
+    activeMeal,
+    servings,
+    activeIng,
+    ingQty,
+    ingUnit,
+    customTotalCarbs,
+    customFiber,
+    customProtein,
+    customFat,
+    customCals,
+  ]);
+
+  const goalStrategy = goals.goalStrategy || 'carb_control';
+  const isCalorieFocus = goalStrategy === 'calorie_control';
+  const strategyInfo =
+    GOAL_STRATEGIES.find((s) => s.id === goalStrategy) ?? GOAL_STRATEGIES[0];
 
   const netCarbRemaining = roundMacro(goals.netCarbsGoal - totals.netCarbs);
   const isOverCarbs = totals.netCarbs > goals.netCarbsGoal;
   const isNearCarbs = !isOverCarbs && totals.netCarbs >= goals.netCarbsGoal * 0.85;
 
-  const statusText = isOverCarbs
-    ? `Over target by ${roundMacro(totals.netCarbs - goals.netCarbsGoal)}g net carbs`
-    : isNearCarbs
-      ? `Almost at limit · ${netCarbRemaining}g net carbs left`
-      : `Low-carb sweet spot · ${netCarbRemaining}g net carbs left`;
+  const caloriesRemaining = Math.round(goals.caloriesGoal - totals.calories);
+  const isOverCals = totals.calories > goals.caloriesGoal;
+  const isNearCals = !isOverCals && totals.calories >= goals.caloriesGoal * 0.9;
 
-  const openModal = (slot: string = 'Lunch') => {
+  const isPrimaryOver = isCalorieFocus ? isOverCals : isOverCarbs;
+  const statusText = isCalorieFocus
+    ? isOverCals
+      ? `Over calorie target by ${Math.abs(caloriesRemaining)} kcal`
+      : isNearCals
+        ? `Close to limit · ${caloriesRemaining} kcal remaining`
+        : `On pace · ${caloriesRemaining} kcal remaining`
+    : isOverCarbs
+      ? `Over target by ${roundMacro(totals.netCarbs - goals.netCarbsGoal)}g net carbs`
+      : isNearCarbs
+        ? `Almost at limit · ${netCarbRemaining}g net carbs left`
+        : `Low-carb sweet spot · ${netCarbRemaining}g net carbs left`;
+
+  const openModal = (slot: string = 'Lunch', mode: 'meal' | 'ingredient' | 'custom' = 'meal') => {
     setMealSlot(slot);
+    setLogMode(mode);
+    setMealSearch('');
     if (!selectedMealId && allAvailableMeals.length > 0) {
       setSelectedMealId(allAvailableMeals[0].id);
     }
@@ -153,8 +307,54 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       setIngUnit(ingredients[0].defaultUnit || 'g');
       setIngQty(ingredients[0].defaultUnit === 'g' ? '100' : '1');
     }
+    setLabelScanNote(null);
     setFormError(null);
     setModalOpen(true);
+  };
+
+  const applyQuickItemToForm = (item: QuickItem) => {
+    setSelectedQuickItemId(item.id);
+    setCustomName(item.name);
+    setCustomServingNote(item.servingNote || '1 serving');
+    setCustomCals(String(item.calories));
+    setCustomProtein(String(item.protein));
+    setCustomFat(String(item.fat));
+    setCustomTotalCarbs(String(item.totalCarbs));
+    setCustomFiber(String(item.fiber));
+    setSaveAsQuickItem(false);
+    setLabelScanNote(`Loaded saved quick item "${item.name}" (${item.servingNote})`);
+  };
+
+  const handleLabelUploadInQuickEntry = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setFormError(null);
+    setLabelScanNote(null);
+    setLabelScanning(true);
+    try {
+      const { base64, mimeType } = await prepareImageForUpload(file);
+      const parsed = await onParseNutritionLabel(base64, mimeType);
+      setSelectedQuickItemId(0);
+      setCustomName(parsed.name);
+      setCustomServingNote(parsed.servingSize || '1 serving');
+      setCustomCals(String(parsed.calories));
+      setCustomProtein(String(parsed.protein));
+      setCustomFat(String(parsed.fat));
+      setCustomTotalCarbs(String(parsed.totalCarbs));
+      setCustomFiber(String(parsed.fiber));
+      setSaveAsQuickItem(true);
+      setLabelScanNote(
+        `Scanned label (${parsed.servingSize}): ${parsed.netCarbs}g net carbs, ${parsed.calories} kcal. Review and save!`
+      );
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to scan nutrition label.');
+    } finally {
+      setLabelScanning(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -182,14 +382,33 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
           notes,
         });
       } else {
-        if (!customName.trim()) throw new Error('Enter a food name.');
+        const cleanName = customName.trim();
+        if (!cleanName) throw new Error('Enter a food name.');
+        const cals = Number(customCals) || 0;
+        const prot = Number(customProtein) || 0;
+        const fat = Number(customFat) || 0;
+        const carbs = Number(customTotalCarbs) || 0;
+        const fiber = Number(customFiber) || 0;
+
+        if (saveAsQuickItem) {
+          await onSaveQuickItem({
+            name: cleanName,
+            servingNote: customServingNote.trim() || '1 serving',
+            calories: cals,
+            protein: prot,
+            fat,
+            totalCarbs: carbs,
+            fiber,
+          });
+        }
+
         await onLogMeal({
-          entryName: customName.trim(),
-          calories: Number(customCals) || 0,
-          protein: Number(customProtein) || 0,
-          fat: Number(customFat) || 0,
-          totalCarbs: Number(customTotalCarbs) || 0,
-          fiber: Number(customFiber) || 0,
+          entryName: cleanName,
+          calories: cals,
+          protein: prot,
+          fat,
+          totalCarbs: carbs,
+          fiber,
           mealSlot,
           logDate: selectedDate,
           notes,
@@ -198,6 +417,8 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       setModalOpen(false);
       setNotes('');
       setCustomName('');
+      setSaveAsQuickItem(false);
+      setSelectedQuickItemId(0);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to log entry.');
     } finally {
@@ -205,9 +426,124 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     }
   };
 
+  const resetQuickEditor = () => {
+    setEditingQuickId(null);
+    setQiName('');
+    setQiServing('1 serving');
+    setQiCals('0');
+    setQiProtein('0');
+    setQiFat('0');
+    setQiCarbs('0');
+    setQiFiber('0');
+    setQiError(null);
+  };
+
+  const startEditQuickItem = (item: QuickItem) => {
+    setEditingQuickId(item.id);
+    setQiName(item.name);
+    setQiServing(item.servingNote);
+    setQiCals(String(item.calories));
+    setQiProtein(String(item.protein));
+    setQiFat(String(item.fat));
+    setQiCarbs(String(item.totalCarbs));
+    setQiFiber(String(item.fiber));
+    setQiError(null);
+  };
+
+  const handleSaveQuickManagerItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qiName.trim()) {
+      setQiError('Enter a name for the quick item.');
+      return;
+    }
+    setQiError(null);
+    setQiSaving(true);
+    try {
+      const payload = {
+        name: qiName.trim(),
+        servingNote: qiServing.trim() || '1 serving',
+        calories: Number(qiCals) || 0,
+        protein: Number(qiProtein) || 0,
+        fat: Number(qiFat) || 0,
+        totalCarbs: Number(qiCarbs) || 0,
+        fiber: Number(qiFiber) || 0,
+      };
+      if (editingQuickId) {
+        await onUpdateQuickItem(editingQuickId, payload);
+      } else {
+        await onSaveQuickItem(payload);
+      }
+      resetQuickEditor();
+    } catch (err) {
+      setQiError(err instanceof Error ? err.message : 'Could not save quick item.');
+    } finally {
+      setQiSaving(false);
+    }
+  };
+
+  const handleLabelUploadInManager = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setQiError(null);
+    setQiScanning(true);
+    try {
+      const { base64, mimeType } = await prepareImageForUpload(file);
+      const parsed = await onParseNutritionLabel(base64, mimeType);
+      setQiName(parsed.name);
+      setQiServing(parsed.servingSize || '1 serving');
+      setQiCals(String(parsed.calories));
+      setQiProtein(String(parsed.protein));
+      setQiFat(String(parsed.fat));
+      setQiCarbs(String(parsed.totalCarbs));
+      setQiFiber(String(parsed.fiber));
+    } catch (err) {
+      setQiError(err instanceof Error ? err.message : 'Unable to scan label.');
+    } finally {
+      setQiScanning(false);
+    }
+  };
+
+  const progressBars = [
+    ...(isCalorieFocus
+      ? [
+          {
+            label: 'Net Carbs',
+            val: totals.netCarbs,
+            goal: goals.netCarbsGoal,
+            color: '#15803D',
+            bg: '#DCFCE7',
+          },
+        ]
+      : []),
+    {
+      label: 'Protein',
+      val: totals.protein,
+      goal: goals.proteinGoal,
+      color: '#7C3AED',
+      bg: '#F3E8FF',
+    },
+    {
+      label: 'Healthy Fats',
+      val: totals.fat,
+      goal: goals.fatGoal,
+      color: '#D97706',
+      bg: '#FEF3C7',
+    },
+    {
+      label: 'Dietary Fiber',
+      val: totals.fiber,
+      goal: goals.fiberGoal,
+      color: '#0D9488',
+      bg: '#CCFBF1',
+    },
+  ];
+
   return (
     <div className="space-y-6">
-      {/* Date Strip & Primary Action */}
+      {/* Date Strip & Primary Actions */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white rounded-2xl border border-[#E2EBE4] p-4 sm:p-5">
         <div className="flex items-center gap-2 overflow-x-auto pb-1 md:pb-0">
           {weekDays.map((d) => {
@@ -240,33 +576,58 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
           </label>
         </div>
 
-        <button
-          type="button"
-          onClick={() => openModal('Lunch')}
-          className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer active:scale-[0.98]"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Log Food</span>
-        </button>
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              resetQuickEditor();
+              setManageQuickOpen(true);
+            }}
+            className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] hover:bg-[#EDF5EF] text-[#132A20] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+          >
+            <BookmarkCheck className="w-4 h-4 text-[#15803D]" />
+            <span>Quick Items ({quickItems.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => openModal('Lunch')}
+            className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 transition-colors cursor-pointer active:scale-[0.98]"
+          >
+            <Plus className="w-4 h-4" />
+            <span>Log Food</span>
+          </button>
+        </div>
       </div>
 
       {/* Macro Budget Hero Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
         <div className="lg:col-span-5 bg-white rounded-2xl border border-[#E2EBE4] p-6 flex flex-col items-center justify-center text-center">
-          <MacroRing
-            value={totals.netCarbs}
-            goal={goals.netCarbsGoal}
-            label="Net Carbs"
-            size={164}
-            strokeWidth={14}
-          />
+          {isCalorieFocus ? (
+            <MacroRing
+              value={Math.round(totals.calories)}
+              goal={goals.caloriesGoal}
+              label="Calories"
+              unit=" kcal"
+              size={164}
+              strokeWidth={14}
+            />
+          ) : (
+            <MacroRing
+              value={totals.netCarbs}
+              goal={goals.netCarbsGoal}
+              label="Net Carbs"
+              size={164}
+              strokeWidth={14}
+            />
+          )}
           <div className="mt-4 flex items-center justify-center gap-2 text-sm font-semibold">
-            {isOverCarbs ? (
+            {isPrimaryOver ? (
               <AlertTriangle className="w-4 h-4 text-[#EA580C] shrink-0" />
             ) : (
               <CheckCircle2 className="w-4 h-4 text-[#15803D] shrink-0" />
             )}
-            <span className={isOverCarbs ? 'text-[#C2410C]' : 'text-[#15803D]'}>
+            <span className={isPrimaryOver ? 'text-[#C2410C]' : 'text-[#15803D]'}>
               {statusText}
             </span>
           </div>
@@ -276,50 +637,41 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
         </div>
 
         <div className="lg:col-span-7 bg-white rounded-2xl border border-[#E2EBE4] p-6 flex flex-col justify-between gap-5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-3">
             <div>
               <h2 className="font-display text-xl font-bold text-[#132A20]">
                 Daily Macro Balance
               </h2>
               <p className="text-xs text-[#527062] mt-0.5">
-                Target mode: {goals.dietMode.charAt(0).toUpperCase() + goals.dietMode.slice(1)} Low-Carb
+                Strategy: {strategyInfo.title} · {goals.dietMode.charAt(0).toUpperCase() + goals.dietMode.slice(1)}
               </p>
             </div>
             <div className="text-right">
-              <div className="font-mono text-2xl font-bold text-[#132A20] tabular-nums inline-flex items-center gap-1.5">
-                <Flame className="w-5 h-5 text-[#EA580C]" />
-                {totals.calories}
-              </div>
-              <div className="text-xs text-[#527062] tabular-nums">
-                of {goals.caloriesGoal} kcal
-              </div>
+              {isCalorieFocus ? (
+                <>
+                  <div className="font-mono text-2xl font-bold text-[#15803D] tabular-nums">
+                    {totals.netCarbs}g
+                  </div>
+                  <div className="text-xs text-[#527062] tabular-nums">
+                    of {goals.netCarbsGoal}g net carbs
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="font-mono text-2xl font-bold text-[#132A20] tabular-nums inline-flex items-center gap-1.5">
+                    <Flame className="w-5 h-5 text-[#EA580C]" />
+                    {Math.round(totals.calories)}
+                  </div>
+                  <div className="text-xs text-[#527062] tabular-nums">
+                    of {goals.caloriesGoal} kcal
+                  </div>
+                </>
+              )}
             </div>
           </div>
 
           <div className="space-y-4">
-            {[
-              {
-                label: 'Protein',
-                val: totals.protein,
-                goal: goals.proteinGoal,
-                color: '#7C3AED',
-                bg: '#F3E8FF',
-              },
-              {
-                label: 'Healthy Fats',
-                val: totals.fat,
-                goal: goals.fatGoal,
-                color: '#D97706',
-                bg: '#FEF3C7',
-              },
-              {
-                label: 'Dietary Fiber',
-                val: totals.fiber,
-                goal: goals.fiberGoal,
-                color: '#15803D',
-                bg: '#DCFCE7',
-              },
-            ].map((bar) => {
+            {progressBars.map((bar) => {
               const pct = Math.min(100, Math.round((bar.val / Math.max(1, bar.goal)) * 100));
               return (
                 <div key={bar.label}>
@@ -358,7 +710,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
             Nothing logged for {selectedDate} yet
           </h3>
           <p className="mt-1.5 text-sm text-[#527062] max-w-md mx-auto">
-            Log one of your custom meals, pick a community recipe, or add an ingredient to watch your net carb ring update.
+            Log one of your custom meals, pick a saved quick item, scan a nutrition label, or add an ingredient.
           </p>
           <button
             type="button"
@@ -512,27 +864,48 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
               </div>
 
               {logMode === 'meal' && (
-                <div>
-                  <label className="block text-xs font-semibold text-[#476355] mb-1">
-                    Select Meal
-                  </label>
-                  {allAvailableMeals.length === 0 ? (
-                    <p className="text-xs text-[#527062] p-3 rounded-xl bg-[#F6FAF7]">
-                      No saved meals yet. Switch to Ingredient or Quick Entry, or build a meal first.
-                    </p>
-                  ) : (
-                    <select
-                      value={activeMeal?.id ?? ''}
-                      onChange={(e) => setSelectedMealId(Number(e.target.value))}
-                      className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
-                    >
-                      {allAvailableMeals.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.name} ({roundMacro(m.totalNetCarbs / Math.max(0.5, m.servings))}g net carbs/serving)
-                        </option>
-                      ))}
-                    </select>
-                  )}
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      Search Saved Meals
+                    </label>
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        placeholder="Filter by meal name, category, or keyword..."
+                        value={mealSearch}
+                        onChange={(e) => setMealSearch(e.target.value)}
+                        className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      Select Meal ({filteredMeals.length} matching)
+                    </label>
+                    {allAvailableMeals.length === 0 ? (
+                      <p className="text-xs text-[#527062] p-3 rounded-xl bg-[#F6FAF7]">
+                        No saved meals yet. Switch to Ingredient or Quick Entry, or build a meal first.
+                      </p>
+                    ) : filteredMeals.length === 0 ? (
+                      <p className="text-xs text-[#527062] p-3 rounded-xl bg-[#F6FAF7]">
+                        No saved meals match "{mealSearch}".
+                      </p>
+                    ) : (
+                      <select
+                        value={activeMeal?.id ?? ''}
+                        onChange={(e) => setSelectedMealId(Number(e.target.value))}
+                        className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
+                      >
+                        {filteredMeals.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({roundMacro(m.totalNetCarbs / Math.max(0.5, m.servings))}g net carbs/serving)
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -599,40 +972,139 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
 
               {logMode === 'custom' && (
                 <div className="space-y-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#476355] mb-1">
-                      Food Name
+                  {/* Saved Quick Items Picker + Label Photo Scan */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4]">
+                    <label className="min-h-[38px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                      {labelScanning ? (
+                        <>
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <span>Reading Label...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Camera className="w-3.5 h-3.5" />
+                          <span>Scan Nutrition Label</span>
+                        </>
+                      )}
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/*"
+                        capture="environment"
+                        disabled={labelScanning}
+                        onChange={handleLabelUploadInQuickEntry}
+                        className="hidden"
+                      />
                     </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Iced Matcha with Heavy Cream"
-                      value={customName}
-                      onChange={(e) => setCustomName(e.target.value)}
-                      className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
-                    />
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetQuickEditor();
+                        setManageQuickOpen(true);
+                      }}
+                      className="min-h-[38px] px-3 rounded-lg border border-[#D4E2D7] bg-white hover:bg-[#EDF5EF] text-xs font-semibold text-[#132A20] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <BookmarkCheck className="w-3.5 h-3.5 text-[#15803D]" />
+                      <span>Edit Quick Items ({quickItems.length})</span>
+                    </button>
                   </div>
+
+                  {quickItems.length > 0 && (
+                    <div>
+                      <label className="block text-xs font-semibold text-[#476355] mb-1">
+                        Saved Quick Items
+                      </label>
+                      <select
+                        value={selectedQuickItemId || ''}
+                        onChange={(e) => {
+                          const id = Number(e.target.value);
+                          if (!id) {
+                            setSelectedQuickItemId(0);
+                            return;
+                          }
+                          const found = quickItems.find((q) => q.id === id);
+                          if (found) applyQuickItemToForm(found);
+                        }}
+                        className="w-full min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
+                      >
+                        <option value="">-- Choose a saved quick item (optional) --</option>
+                        {quickItems.map((q) => (
+                          <option key={q.id} value={q.id}>
+                            {q.name} · {q.netCarbs}g net · {q.calories} kcal ({q.servingNote})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {labelScanNote && (
+                    <p className="text-xs font-medium text-[#15803D] bg-[#EDF5EF] border border-[#A7D7B8] rounded-xl px-3 py-2 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                      <span>{labelScanNote}</span>
+                    </p>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-[#476355] mb-1">
+                        Food Name
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="e.g. Iced Matcha with Heavy Cream"
+                        value={customName}
+                        onChange={(e) => setCustomName(e.target.value)}
+                        className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#476355] mb-1">
+                        Serving Label
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="1 serving"
+                        value={customServingNote}
+                        onChange={(e) => setCustomServingNote(e.target.value)}
+                        className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                      />
+                    </div>
+                  </div>
+
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                     <div>
                       <label className="block text-[11px] font-semibold text-[#476355] mb-1">Calories</label>
-                      <input type="number" min="0" value={customCals} onChange={(e) => setCustomCals(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
+                      <input type="number" step="any" min="0" value={customCals} onChange={(e) => setCustomCals(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-[#476355] mb-1">Protein (g)</label>
-                      <input type="number" min="0" step="0.1" value={customProtein} onChange={(e) => setCustomProtein(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
+                      <input type="number" step="any" min="0" value={customProtein} onChange={(e) => setCustomProtein(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fat (g)</label>
-                      <input type="number" min="0" step="0.1" value={customFat} onChange={(e) => setCustomFat(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
+                      <input type="number" step="any" min="0" value={customFat} onChange={(e) => setCustomFat(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-[#476355] mb-1">Total Carbs (g)</label>
-                      <input type="number" min="0" step="0.1" value={customTotalCarbs} onChange={(e) => setCustomTotalCarbs(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
+                      <input type="number" step="any" min="0" value={customTotalCarbs} onChange={(e) => setCustomTotalCarbs(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
                     </div>
                     <div>
                       <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fiber (g)</label>
-                      <input type="number" min="0" step="0.1" value={customFiber} onChange={(e) => setCustomFiber(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
+                      <input type="number" step="any" min="0" value={customFiber} onChange={(e) => setCustomFiber(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
                     </div>
                   </div>
+
+                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={saveAsQuickItem}
+                      onChange={(e) => setSaveAsQuickItem(e.target.checked)}
+                      className="w-4 h-4 accent-[#15803D]"
+                    />
+                    <span className="text-xs font-semibold text-[#132A20]">
+                      Save this item for future quick adds
+                    </span>
+                  </label>
                 </div>
               )}
 
@@ -660,13 +1132,215 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting}
+                  disabled={submitting || labelScanning}
                   className="min-h-[44px] px-5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
                 >
                   {submitting ? 'Logging...' : 'Save to Daily Log'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Manage Saved Quick Items Modal */}
+      {manageQuickOpen && (
+        <div
+          className="fixed inset-0 z-[55] bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Manage saved quick items"
+        >
+          <div className="bg-white w-full sm:max-w-2xl rounded-t-3xl sm:rounded-3xl border border-[#E2EBE4] p-6 max-h-[90vh] overflow-y-auto space-y-5">
+            <div className="flex items-center justify-between pb-3 border-b border-[#EDF5EF]">
+              <div>
+                <h3 className="font-display text-xl font-bold text-[#132A20]">
+                  Saved Quick Items
+                </h3>
+                <p className="text-xs text-[#527062]">
+                  Reusable snacks, drinks, and scanned label items you log without building a recipe.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManageQuickOpen(false)}
+                className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-[#527062] hover:bg-[#F6FAF7] cursor-pointer"
+                aria-label="Close quick items manager"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={handleSaveQuickManagerItem}
+              className="p-4 rounded-2xl bg-[#F6FAF7] border border-[#E2EBE4] space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-[#132A20]">
+                  {editingQuickId ? 'Edit Quick Item' : 'Add New Quick Item'}
+                </span>
+                <label className="min-h-[34px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                  {qiScanning ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Scanning...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>Scan Nutrition Label</span>
+                    </>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/*"
+                    capture="environment"
+                    disabled={qiScanning}
+                    onChange={handleLabelUploadInManager}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">
+                    Item Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Protein Shake"
+                    value={qiName}
+                    onChange={(e) => setQiName(e.target.value)}
+                    className="w-full min-h-[40px] px-3 rounded-lg border border-[#D4E2D7] bg-white text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">
+                    Serving Size
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="1 bottle"
+                    value={qiServing}
+                    onChange={(e) => setQiServing(e.target.value)}
+                    className="w-full min-h-[40px] px-3 rounded-lg border border-[#D4E2D7] bg-white text-sm"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">Calories</label>
+                  <input type="number" step="any" min="0" value={qiCals} onChange={(e) => setQiCals(e.target.value)} className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">Protein (g)</label>
+                  <input type="number" step="any" min="0" value={qiProtein} onChange={(e) => setQiProtein(e.target.value)} className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fat (g)</label>
+                  <input type="number" step="any" min="0" value={qiFat} onChange={(e) => setQiFat(e.target.value)} className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">Carbs (g)</label>
+                  <input type="number" step="any" min="0" value={qiCarbs} onChange={(e) => setQiCarbs(e.target.value)} className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs" />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fiber (g)</label>
+                  <input type="number" step="any" min="0" value={qiFiber} onChange={(e) => setQiFiber(e.target.value)} className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs" />
+                </div>
+              </div>
+
+              {qiError && (
+                <p role="alert" className="text-xs font-medium text-[#DC2626]">{qiError}</p>
+              )}
+
+              <div className="flex items-center justify-end gap-2">
+                {editingQuickId && (
+                  <button
+                    type="button"
+                    onClick={resetQuickEditor}
+                    className="min-h-[38px] px-3 rounded-lg border border-[#D4E2D7] bg-white text-xs font-semibold text-[#476355] cursor-pointer"
+                  >
+                    Cancel Edit
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={qiSaving || qiScanning}
+                  className="min-h-[38px] px-4 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {qiSaving
+                    ? 'Saving...'
+                    : editingQuickId
+                      ? 'Update Quick Item'
+                      : 'Add Quick Item'}
+                </button>
+              </div>
+            </form>
+
+            {quickItems.length === 0 ? (
+              <p className="text-sm text-[#527062] text-center py-6">
+                No saved quick items yet. Add one above or check "Save this item for future quick adds" in Quick Entry.
+              </p>
+            ) : (
+              <div className="divide-y divide-[#EDF5EF]">
+                {quickItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="py-3 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-semibold text-[#132A20] truncate">
+                        {item.name} <span className="text-xs font-normal text-[#527062]">({item.servingNote})</span>
+                      </p>
+                      <p className="text-xs font-mono text-[#527062] tabular-nums">
+                        {item.netCarbs}g net · {item.protein}g P · {item.fat}g F · {item.calories} kcal
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          applyQuickItemToForm(item);
+                          setManageQuickOpen(false);
+                          openModal(mealSlot, 'custom');
+                          setCustomName(item.name);
+                          setCustomServingNote(item.servingNote || '1 serving');
+                          setCustomCals(String(item.calories));
+                          setCustomProtein(String(item.protein));
+                          setCustomFat(String(item.fat));
+                          setCustomTotalCarbs(String(item.totalCarbs));
+                          setCustomFiber(String(item.fiber));
+                        }}
+                        className="min-h-[36px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold cursor-pointer"
+                      >
+                        Use
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => startEditQuickItem(item)}
+                        aria-label={`Edit ${item.name}`}
+                        className="min-h-[36px] min-w-[36px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:bg-[#F6FAF7] cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteQuickItem(item.id)}
+                        aria-label={`Delete ${item.name}`}
+                        className="min-h-[36px] min-w-[36px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

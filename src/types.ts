@@ -11,11 +11,19 @@ export interface MacroGoals {
   id?: number;
   userId?: number;
   dietMode: 'keto' | 'moderate' | 'liberal' | 'custom' | string;
+  goalStrategy?: 'carb_control' | 'calorie_control' | 'high_protein' | 'balanced' | string;
   netCarbsGoal: number;
   proteinGoal: number;
   fatGoal: number;
   caloriesGoal: number;
   fiberGoal: number;
+  sex?: 'male' | 'female' | 'other' | string | null;
+  age?: number | null;
+  heightCm?: number | null;
+  weightUnit?: 'lbs' | 'kg' | string;
+  targetWeightKg?: number | null;
+  activityLevel?: 'sedentary' | 'light' | 'moderate' | 'active' | 'very_active' | string;
+  weightGoalPace?: 'lose' | 'maintain' | 'gain' | string;
 }
 
 export interface Ingredient {
@@ -45,6 +53,44 @@ export interface IngredientLookupResult {
   fiberPer100g: number;
   netCarbsPer100g: number;
   source: string;
+  barcode?: string;
+}
+
+export interface QuickItem {
+  id: number;
+  userId: number;
+  name: string;
+  servingNote: string;
+  calories: number;
+  protein: number;
+  fat: number;
+  totalCarbs: number;
+  fiber: number;
+  netCarbs: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface NutritionLabelResult {
+  name: string;
+  servingSize: string;
+  calories: number;
+  protein: number;
+  fat: number;
+  totalCarbs: number;
+  fiber: number;
+  netCarbs: number;
+  source: string;
+}
+
+export interface WeightLogEntry {
+  id: number;
+  userId: number;
+  logDate: string;
+  weightKg: number;
+  bmi: number | null;
+  notes: string;
+  createdAt?: string;
 }
 
 export interface MealIngredientItem {
@@ -120,6 +166,8 @@ export interface MacroTotals {
 export interface AnalyticsResponse {
   days: number;
   netCarbsGoal: number;
+  caloriesGoal?: number;
+  goalStrategy?: string;
   summary: {
     streakDays: number;
     loggedDaysCount: number;
@@ -146,6 +194,7 @@ export interface AnalyticsResponse {
     entryCount: number;
     hasLogs: boolean;
     withinCarbGoal: boolean;
+    withinCalorieGoal?: boolean;
   }[];
   topFoods: {
     name: string;

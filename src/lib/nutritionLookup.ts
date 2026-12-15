@@ -215,3 +215,190 @@ export async function lookupIngredientMacros(
   }
   return lookupWithOpenFoodFacts(query);
 }
+
+export interface NutritionLabelResult {
+  name: string;
+  servingSize: string;
+  calories: number;
+  protein: number;
+  fat: number;
+  totalCarbs: number;
+  fiber: number;
+  netCarbs: number;
+  source: string;
+}
+
+export async function parseNutritionLabelImage(
+  base64Data: string,
+  mimeType: string
+): Promise<NutritionLabelResult> {
+  const apiKey = process.env['GEMINI_API_KEY']?.trim();
+  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+    throw new Error(
+      'GEMINI_API_KEY is required on the server to read nutrition fact labels from photos.'
+    );
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const interaction = await ai.interactions.create({
+    model: 'gemini-4-hydrogen',
+    input: [
+      {
+        type: 'image',
+        mime_type: mimeType,
+        data: base64Data,
+      },
+      {
+        type: 'text',
+        text: 'Read the Nutrition Facts panel (and product name if visible) from this image. Extract per-serving values for calories, protein (g), total fat (g), total carbohydrate (g), dietary fiber (g), serving size text, and best short food name.',
+      },
+    ],
+    system_instruction:
+      'You extract structured nutrition facts per serving from product label photos. If a numeric value is missing or unclear, return 0. Fiber must never exceed totalCarbs.',
+    generation_config: { thinking_level: 'low' },
+    store: false,
+    response_format: {
+      type: 'text',
+      mime_type: 'application/json',
+      schema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Short product or food name if visible, else "Label Scan Item".' },
+          servingSize: { type: 'string', description: 'Serving size description, e.g. "1 bar (45g)" or "2 tbsp".' },
+          calories: { type: 'number' },
+          protein: { type: 'number' },
+          fat: { type: 'number' },
+          totalCarbs: { type: 'number' },
+          fiber: { type: 'number' },
+        },
+        required: ['name', 'servingSize', 'calories', 'protein', 'fat', 'totalCarbs', 'fiber'],
+      },
+    },
+  });
+
+  const jsonText = (interaction.output_text ?? '').trim();
+  if (!jsonText) {
+    throw new Error('Could not extract nutrition facts from that image. Try a clearer photo.');
+  }
+
+  const parsed = JSON.parse(jsonText) as Partial<NutritionLabelResult>;
+  const calories = Math.max(0, roundMacro(Number(parsed.calories) || 0));
+  const protein = Math.max(0, roundMacro(Number(parsed.protein) || 0));
+  const fat = Math.max(0, roundMacro(Number(parsed.fat) || 0));
+  const totalCarbs = Math.max(0, roundMacro(Number(parsed.totalCarbs) || 0));
+  const fiber = Math.max(0, Math.min(totalCarbs, roundMacro(Number(parsed.fiber) || 0)));
+  const netCarbs = roundMacro(Math.max(0, totalCarbs - fiber));
+
+  return {
+    name: String(parsed.name || 'Label Scan Item').trim().slice(0, 90) || 'Label Scan Item',
+    servingSize: String(parsed.servingSize || '1 serving').trim().slice(0, 60) || '1 serving',
+    calories,
+    protein,
+    fat,
+    totalCarbs,
+    fiber,
+    netCarbs,
+    source: 'Nutrition Label AI Scan',
+  };
+}
+
+function inferCategoryFromTags(tags?: string[]): string {
+  if (!Array.isArray(tags)) return 'Other';
+  const joined = tags.join(' ').toLowerCase();
+  if (/(meat|poultry|fish|seafood|chicken|beef|pork|salmon|tuna|turkey)/.test(joined)) {
+    return 'Protein';
+  }
+  if (/(cheese|dairy|milk|yogurt|egg|butter|cream)/.test(joined)) {
+    return 'Dairy & Eggs';
+  }
+  if (/(nut|seed|almond|walnut|pecan|chia|flax)/.test(joined)) {
+    return 'Nuts & Seeds';
+  }
+  if (/(oil|sauce|condiment|dressing|vinegar|olive)/.test(joined)) {
+    return 'Pantry & Oils';
+  }
+  if (/(berry|berries|strawberry|blueberry|raspberry)/.test(joined)) {
+    return 'Berries';
+  }
+  if (/(vegetable|greens|salad|broccoli|spinach|cauliflower)/.test(joined)) {
+    return 'Low-Carb Veggies';
+  }
+  if (/(avocado|coconut)/.test(joined)) {
+    return 'Healthy Fats';
+  }
+  return 'Other';
+}
+
+export async function lookupIngredientByBarcode(
+  barcode: string
+): Promise<IngredientLookupResult & { barcode: string }> {
+  const cleanCode = barcode.trim();
+  if (!/^\d{8,14}$/.test(cleanCode)) {
+    throw new Error('Barcode must be 8 to 14 digits (EAN/UPC).');
+  }
+
+  const url = `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(cleanCode)}.json`;
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'SnapCarb/1.0 (barcode lookup)' },
+    signal: AbortSignal.timeout(10000),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Barcode database returned HTTP ${res.status}.`);
+  }
+
+  const data = (await res.json()) as {
+    status?: number;
+    product?: {
+      product_name?: string;
+      brands?: string;
+      categories_tags?: string[];
+      serving_quantity?: number | string;
+      nutriments?: Record<string, unknown>;
+    };
+  };
+
+  if (data.status !== 1 || !data.product) {
+    throw new Error(`No product found for barcode ${cleanCode}.`);
+  }
+
+  const p = data.product;
+  const n = p.nutriments ?? {};
+  const kcal =
+    typeof n['energy-kcal_100g'] === 'number'
+      ? n['energy-kcal_100g']
+      : typeof n['energy_100g'] === 'number'
+        ? Number(n['energy_100g']) / 4.184
+        : 0;
+
+  const rawName = [p.brands?.split(',')[0]?.trim(), p.product_name?.trim()]
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+
+  const normalized = normalizeResult(
+    {
+      matchedName: rawName || `Product ${cleanCode}`,
+      category: inferCategoryFromTags(p.categories_tags),
+      defaultUnit: 'g',
+      gramsPerUnit: 1,
+      caloriesPer100g: kcal,
+      proteinPer100g: Number(n['proteins_100g']) || 0,
+      fatPer100g: Number(n['fat_100g']) || 0,
+      totalCarbsPer100g: Number(n['carbohydrates_100g']) || 0,
+      fiberPer100g: Number(n['fiber_100g']) || 0,
+    },
+    `Product ${cleanCode}`,
+    `Open Food Facts (${cleanCode})`
+  );
+
+  return { ...normalized, barcode: cleanCode };
+}

@@ -40,11 +40,19 @@ export const macroGoals = pgTable('macro_goals', {
     .notNull()
     .unique(),
   dietMode: text('diet_mode').notNull().default('keto'),
+  goalStrategy: text('goal_strategy').notNull().default('carb_control'),
   netCarbsGoal: doublePrecision('net_carbs_goal').notNull().default(25),
   proteinGoal: doublePrecision('protein_goal').notNull().default(110),
   fatGoal: doublePrecision('fat_goal').notNull().default(130),
   caloriesGoal: doublePrecision('calories_goal').notNull().default(1750),
   fiberGoal: doublePrecision('fiber_goal').notNull().default(25),
+  sex: text('sex'),
+  age: integer('age'),
+  heightCm: doublePrecision('height_cm'),
+  weightUnit: text('weight_unit').notNull().default('lbs'),
+  targetWeightKg: doublePrecision('target_weight_kg'),
+  activityLevel: text('activity_level').notNull().default('moderate'),
+  weightGoalPace: text('weight_goal_pace').notNull().default('lose'),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
 
@@ -128,6 +136,47 @@ export const dailyLogs = pgTable('daily_logs', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
+export const quickItems = pgTable('quick_items', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  name: text('name').notNull(),
+  servingNote: text('serving_note').notNull().default('1 serving'),
+  calories: doublePrecision('calories').notNull().default(0),
+  protein: doublePrecision('protein').notNull().default(0),
+  fat: doublePrecision('fat').notNull().default(0),
+  totalCarbs: doublePrecision('total_carbs').notNull().default(0),
+  fiber: doublePrecision('fiber').notNull().default(0),
+  netCarbs: doublePrecision('net_carbs').notNull().default(0),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const weightLogs = pgTable('weight_logs', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  logDate: text('log_date').notNull(),
+  weightKg: doublePrecision('weight_kg').notNull(),
+  bmi: doublePrecision('bmi'),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+export const passwordResetTokens = pgTable('password_reset_tokens', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id, { onDelete: 'cascade' })
+    .notNull(),
+  tokenHash: text('token_hash').notNull().unique(),
+  createdBy: text('created_by').notNull().default('self'),
+  expiresAt: timestamp('expires_at').notNull(),
+  usedAt: timestamp('used_at'),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
 export const systemSettings = pgTable('system_settings', {
   id: serial('id').primaryKey(),
   key: text('key').notNull().unique(),
@@ -154,6 +203,8 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   meals: many(meals),
   dailyLogs: many(dailyLogs),
   ingredients: many(ingredients),
+  quickItems: many(quickItems),
+  weightLogs: many(weightLogs),
 }));
 
 export const mealsRelations = relations(meals, ({ one, many }) => ({
