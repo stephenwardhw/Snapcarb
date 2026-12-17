@@ -149,6 +149,9 @@ export const quickItems = pgTable('quick_items', {
   totalCarbs: doublePrecision('total_carbs').notNull().default(0),
   fiber: doublePrecision('fiber').notNull().default(0),
   netCarbs: doublePrecision('net_carbs').notNull().default(0),
+  isShared: boolean('is_shared').notNull().default(false),
+  shareCode: text('share_code').unique(),
+  cloneCount: integer('clone_count').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });

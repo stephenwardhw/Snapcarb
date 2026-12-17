@@ -1345,6 +1345,25 @@ apiRouter.get('/analytics', async (req: AuthRequest, res) => {
 // Saved Quick Items (Reusable Non-Meal Foods + Nutrition Label AI Parser)
 // ============================================================================
 
+function generateQuickItemShareCode(): string {
+  return `QI-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+}
+
+async function isCommunitySharingAllowed(): Promise<boolean> {
+  const policyRows = await db
+    .select()
+    .from(systemSettings)
+    .where(eq(systemSettings.key, 'app_policy'))
+    .limit(1);
+  if (policyRows.length === 0) return true;
+  try {
+    const parsed = JSON.parse(policyRows[0].valueJson);
+    return parsed.allowCommunitySharing !== false;
+  } catch {
+    return true;
+  }
+}
+
 apiRouter.get('/quick-items', async (req: AuthRequest, res) => {
   const dbUser = req.dbUser!;
   const runQuery = () =>
@@ -1376,6 +1395,99 @@ apiRouter.get('/quick-items', async (req: AuthRequest, res) => {
   }
 });
 
+apiRouter.get('/quick-items/shared', async (_req: AuthRequest, res) => {
+  const runQuery = () =>
+    db
+      .select({
+        id: quickItems.id,
+        userId: quickItems.userId,
+        authorName: users.displayName,
+        name: quickItems.name,
+        servingNote: quickItems.servingNote,
+        calories: quickItems.calories,
+        protein: quickItems.protein,
+        fat: quickItems.fat,
+        totalCarbs: quickItems.totalCarbs,
+        fiber: quickItems.fiber,
+        netCarbs: quickItems.netCarbs,
+        isShared: quickItems.isShared,
+        shareCode: quickItems.shareCode,
+        cloneCount: quickItems.cloneCount,
+        createdAt: quickItems.createdAt,
+        updatedAt: quickItems.updatedAt,
+      })
+      .from(quickItems)
+      .innerJoin(users, eq(quickItems.userId, users.id))
+      .where(eq(quickItems.isShared, true))
+      .orderBy(desc(quickItems.cloneCount), asc(quickItems.name));
+
+  try {
+    const items = await runQuery();
+    res.json({ quickItems: items });
+  } catch (error) {
+    if (isPermissionDeniedError(error)) {
+      const granted = await tryGrantAppUserPrivileges();
+      if (granted) {
+        const items = await runQuery();
+        res.json({ quickItems: items });
+        return;
+      }
+    }
+    console.error('Failed to fetch shared quick items:', error);
+    res.status(500).json({ error: 'Unable to load shared quick items.' });
+  }
+});
+
+apiRouter.get('/quick-items/share-lookup/:code', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const code = String(req.params.code ?? '').trim().toUpperCase();
+    if (!code) {
+      res.status(400).json({ error: 'Share code is required.' });
+      return;
+    }
+
+    const rows = await db
+      .select({
+        id: quickItems.id,
+        userId: quickItems.userId,
+        authorName: users.displayName,
+        name: quickItems.name,
+        servingNote: quickItems.servingNote,
+        calories: quickItems.calories,
+        protein: quickItems.protein,
+        fat: quickItems.fat,
+        totalCarbs: quickItems.totalCarbs,
+        fiber: quickItems.fiber,
+        netCarbs: quickItems.netCarbs,
+        isShared: quickItems.isShared,
+        shareCode: quickItems.shareCode,
+        cloneCount: quickItems.cloneCount,
+        createdAt: quickItems.createdAt,
+        updatedAt: quickItems.updatedAt,
+      })
+      .from(quickItems)
+      .innerJoin(users, eq(quickItems.userId, users.id))
+      .where(
+        and(
+          eq(quickItems.shareCode, code),
+          or(eq(quickItems.isShared, true), eq(quickItems.userId, dbUser.id))
+        )
+      )
+      .limit(1);
+
+    if (rows.length === 0) {
+      res.status(404).json({ error: 'Shared quick entry not found for that code.' });
+      return;
+    }
+
+    res.json({ quickItem: rows[0] });
+  } catch (error) {
+    console.error('Failed to look up quick item share code:', error);
+    res.status(500).json({ error: 'Unable to look up shared quick entry.' });
+  }
+});
+
 apiRouter.post('/quick-items', async (req: AuthRequest, res) => {
   const dbUser = req.dbUser!;
   const name = String(req.body?.name ?? '').trim().slice(0, 90);
@@ -1383,6 +1495,12 @@ apiRouter.post('/quick-items', async (req: AuthRequest, res) => {
     res.status(400).json({ error: 'Item name is required.' });
     return;
   }
+  const wantShared = Boolean(req.body?.isShared);
+  if (wantShared && !(await isCommunitySharingAllowed())) {
+    res.status(403).json({ error: 'Community sharing is currently disabled by an administrator.' });
+    return;
+  }
+
   const servingNote = String(req.body?.servingNote ?? '1 serving').trim().slice(0, 60) || '1 serving';
   const calories = roundMacro(Math.max(0, Number(req.body?.calories) || 0));
   const protein = roundMacro(Math.max(0, Number(req.body?.protein) || 0));
@@ -1404,6 +1522,9 @@ apiRouter.post('/quick-items', async (req: AuthRequest, res) => {
         totalCarbs,
         fiber,
         netCarbs,
+        isShared: wantShared,
+        shareCode: generateQuickItemShareCode(),
+        cloneCount: 0,
       })
       .returning();
     return created;
@@ -1411,7 +1532,7 @@ apiRouter.post('/quick-items', async (req: AuthRequest, res) => {
 
   try {
     const created = await runInsert();
-    logPm2('INFO', 'LOG', `Quick item saved by ${dbUser.email}: "${name}"`);
+    logPm2('INFO', 'LOG', `Quick item saved by ${dbUser.email}: "${name}" (shared=${wantShared})`);
     res.status(201).json({ quickItem: created });
   } catch (error) {
     if (isPermissionDeniedError(error)) {
@@ -1442,11 +1563,30 @@ apiRouter.put('/quick-items/:id', async (req: AuthRequest, res) => {
       return;
     }
 
+    const [existing] = await db
+      .select()
+      .from(quickItems)
+      .where(and(eq(quickItems.id, id), eq(quickItems.userId, dbUser.id)))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: 'Quick item not found.' });
+      return;
+    }
+
     const name = String(req.body?.name ?? '').trim().slice(0, 90);
     if (!name) {
       res.status(400).json({ error: 'Item name is required.' });
       return;
     }
+
+    const nextShared =
+      typeof req.body?.isShared === 'boolean' ? req.body.isShared : existing.isShared;
+    if (nextShared && !(await isCommunitySharingAllowed())) {
+      res.status(403).json({ error: 'Community sharing is currently disabled by an administrator.' });
+      return;
+    }
+
     const servingNote = String(req.body?.servingNote ?? '1 serving').trim().slice(0, 60) || '1 serving';
     const calories = roundMacro(Math.max(0, Number(req.body?.calories) || 0));
     const protein = roundMacro(Math.max(0, Number(req.body?.protein) || 0));
@@ -1466,20 +1606,119 @@ apiRouter.put('/quick-items/:id', async (req: AuthRequest, res) => {
         totalCarbs,
         fiber,
         netCarbs,
+        isShared: nextShared,
+        shareCode: existing.shareCode || generateQuickItemShareCode(),
         updatedAt: new Date(),
       })
       .where(and(eq(quickItems.id, id), eq(quickItems.userId, dbUser.id)))
       .returning();
 
-    if (!updated) {
-      res.status(404).json({ error: 'Quick item not found.' });
-      return;
-    }
-
     res.json({ quickItem: updated });
   } catch (error) {
     console.error('Failed to update quick item:', error);
     res.status(500).json({ error: 'Unable to update quick item.' });
+  }
+});
+
+apiRouter.patch('/quick-items/:id/share', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid quick item ID.' });
+      return;
+    }
+
+    const nextShared = Boolean(req.body?.isShared);
+    if (nextShared && !(await isCommunitySharingAllowed())) {
+      res.status(403).json({ error: 'Community sharing is currently disabled by an administrator.' });
+      return;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(quickItems)
+      .where(and(eq(quickItems.id, id), eq(quickItems.userId, dbUser.id)))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: 'Quick item not found.' });
+      return;
+    }
+
+    const [updated] = await db
+      .update(quickItems)
+      .set({
+        isShared: nextShared,
+        shareCode: existing.shareCode || generateQuickItemShareCode(),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(quickItems.id, id), eq(quickItems.userId, dbUser.id)))
+      .returning();
+
+    logPm2('INFO', 'LOG', `Quick item share toggled (${updated.isShared}) by ${dbUser.email}: "${updated.name}"`, {
+      quickItemId: id,
+      shareCode: updated.shareCode,
+    });
+    res.json({ quickItem: updated });
+  } catch (error) {
+    console.error('Failed to toggle quick item sharing:', error);
+    res.status(500).json({ error: 'Unable to update sharing status.' });
+  }
+});
+
+apiRouter.post('/quick-items/:id/clone', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const sourceId = Number(req.params.id);
+    if (!Number.isInteger(sourceId) || sourceId <= 0) {
+      res.status(400).json({ error: 'Invalid quick item ID.' });
+      return;
+    }
+
+    const [source] = await db
+      .select()
+      .from(quickItems)
+      .where(and(eq(quickItems.id, sourceId), eq(quickItems.isShared, true)))
+      .limit(1);
+
+    if (!source) {
+      res.status(404).json({ error: 'Shared quick entry not found.' });
+      return;
+    }
+
+    const [cloned] = await db
+      .insert(quickItems)
+      .values({
+        userId: dbUser.id,
+        name: source.name,
+        servingNote: source.servingNote,
+        calories: source.calories,
+        protein: source.protein,
+        fat: source.fat,
+        totalCarbs: source.totalCarbs,
+        fiber: source.fiber,
+        netCarbs: source.netCarbs,
+        isShared: false,
+        shareCode: generateQuickItemShareCode(),
+        cloneCount: 0,
+      })
+      .returning();
+
+    await db
+      .update(quickItems)
+      .set({ cloneCount: sql`${quickItems.cloneCount} + 1` })
+      .where(eq(quickItems.id, source.id));
+
+    logPm2('INFO', 'LOG', `User ${dbUser.email} cloned shared quick item "${source.name}"`, {
+      sourceId: source.id,
+      newQuickItemId: cloned.id,
+    });
+
+    res.status(201).json({ quickItem: cloned });
+  } catch (error) {
+    console.error('Failed to clone quick item:', error);
+    res.status(500).json({ error: 'Unable to clone quick entry.' });
   }
 });
 

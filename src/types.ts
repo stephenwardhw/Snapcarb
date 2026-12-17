@@ -59,6 +59,7 @@ export interface IngredientLookupResult {
 export interface QuickItem {
   id: number;
   userId: number;
+  authorName?: string;
   name: string;
   servingNote: string;
   calories: number;
@@ -67,6 +68,9 @@ export interface QuickItem {
   totalCarbs: number;
   fiber: number;
   netCarbs: number;
+  isShared?: boolean;
+  shareCode?: string | null;
+  cloneCount?: number;
   createdAt?: string;
   updatedAt?: string;
 }

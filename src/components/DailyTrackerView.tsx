@@ -6,11 +6,15 @@ import {
   Calendar,
   Camera,
   CheckCircle2,
+  Copy,
   Edit3,
   Flame,
+  Globe,
   Loader2,
+  Lock,
   Plus,
   Search,
+  Share2,
   Sparkles,
   Trash2,
   Utensils,
@@ -39,6 +43,8 @@ interface DailyTrackerViewProps {
   sharedMeals: Meal[];
   ingredients: Ingredient[];
   quickItems: QuickItem[];
+  sharedQuickItems: QuickItem[];
+  allowCommunitySharing: boolean;
   loading: boolean;
   onLogMeal: (payload: {
     mealId?: number;
@@ -66,6 +72,7 @@ interface DailyTrackerViewProps {
     fat: number;
     totalCarbs: number;
     fiber: number;
+    isShared?: boolean;
   }) => Promise<QuickItem>;
   onUpdateQuickItem: (
     id: number,
@@ -77,9 +84,12 @@ interface DailyTrackerViewProps {
       fat: number;
       totalCarbs: number;
       fiber: number;
+      isShared?: boolean;
     }
   ) => Promise<QuickItem>;
   onDeleteQuickItem: (id: number) => Promise<void>;
+  onToggleShareQuickItem: (id: number, isShared: boolean) => Promise<void>;
+  onCloneQuickItem: (id: number) => Promise<void>;
   onParseNutritionLabel: (
     imageBase64: string,
     mimeType: string
@@ -166,6 +176,8 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   sharedMeals,
   ingredients,
   quickItems,
+  sharedQuickItems,
+  allowCommunitySharing,
   loading,
   onLogMeal,
   onMoveLog,
@@ -173,6 +185,8 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   onSaveQuickItem,
   onUpdateQuickItem,
   onDeleteQuickItem,
+  onToggleShareQuickItem,
+  onCloneQuickItem,
   onParseNutritionLabel,
 }) => {
   const [modalOpen, setModalOpen] = useState(false);
@@ -195,6 +209,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   const [customTotalCarbs, setCustomTotalCarbs] = useState('4');
   const [customFiber, setCustomFiber] = useState('1');
   const [saveAsQuickItem, setSaveAsQuickItem] = useState(false);
+  const [saveShareQuickItem, setSaveShareQuickItem] = useState(false);
   const [labelScanning, setLabelScanning] = useState(false);
   const [labelScanNote, setLabelScanNote] = useState<string | null>(null);
 
@@ -212,9 +227,13 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   const [qiFat, setQiFat] = useState('0');
   const [qiCarbs, setQiCarbs] = useState('0');
   const [qiFiber, setQiFiber] = useState('0');
+  const [qiShared, setQiShared] = useState(false);
   const [qiSaving, setQiSaving] = useState(false);
   const [qiScanning, setQiScanning] = useState(false);
   const [qiError, setQiError] = useState<string | null>(null);
+  const [togglingShareId, setTogglingShareId] = useState<number | null>(null);
+  const [cloningQuickId, setCloningQuickId] = useState<number | null>(null);
+  const [copiedShareCodeId, setCopiedShareCodeId] = useState<number | null>(null);
 
   // Move Entry Modal
   const [movingEntry, setMovingEntry] = useState<DailyLogEntry | null>(null);
@@ -233,6 +252,14 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     const myIds = new Set(meals.map((m) => m.id));
     return [...meals, ...sharedMeals.filter((m) => !myIds.has(m.id))];
   }, [meals, sharedMeals]);
+
+  const communityOnlyQuickItems = useMemo(() => {
+    const myIds = new Set(quickItems.map((q) => q.id));
+    const myUserId = quickItems[0]?.userId;
+    return sharedQuickItems.filter(
+      (q) => !myIds.has(q.id) && (myUserId === undefined || q.userId !== myUserId)
+    );
+  }, [quickItems, sharedQuickItems]);
 
   const filteredMeals = useMemo(() => {
     const q = mealSearch.trim().toLowerCase();
@@ -334,6 +361,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   };
 
   const applyQuickItemToForm = (item: QuickItem) => {
+    const isOwn = quickItems.some((q) => q.id === item.id);
     setSelectedQuickItemId(item.id);
     setCustomName(item.name);
     setCustomServingNote(item.servingNote || '1 serving');
@@ -343,7 +371,12 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     setCustomTotalCarbs(String(item.totalCarbs));
     setCustomFiber(String(item.fiber));
     setSaveAsQuickItem(false);
-    setLabelScanNote(`Loaded saved quick item "${item.name}" (${item.servingNote})`);
+    setSaveShareQuickItem(false);
+    setLabelScanNote(
+      isOwn
+        ? `Loaded saved quick item "${item.name}" (${item.servingNote})`
+        : `Loaded shared quick item "${item.name}" by ${item.authorName || 'Community'} (${item.servingNote})`
+    );
   };
 
   const handleLabelUploadInQuickEntry = async (
@@ -420,6 +453,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
             fat,
             totalCarbs: carbs,
             fiber,
+            isShared: allowCommunitySharing ? saveShareQuickItem : false,
           });
         }
 
@@ -439,6 +473,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       setNotes('');
       setCustomName('');
       setSaveAsQuickItem(false);
+      setSaveShareQuickItem(false);
       setSelectedQuickItemId(0);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to log entry.');
@@ -456,6 +491,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     setQiFat('0');
     setQiCarbs('0');
     setQiFiber('0');
+    setQiShared(false);
     setQiError(null);
   };
 
@@ -468,6 +504,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     setQiFat(String(item.fat));
     setQiCarbs(String(item.totalCarbs));
     setQiFiber(String(item.fiber));
+    setQiShared(Boolean(item.isShared));
     setQiError(null);
   };
 
@@ -488,6 +525,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
         fat: Number(qiFat) || 0,
         totalCarbs: Number(qiCarbs) || 0,
         fiber: Number(qiFiber) || 0,
+        isShared: allowCommunitySharing ? qiShared : false,
       };
       if (editingQuickId) {
         await onUpdateQuickItem(editingQuickId, payload);
@@ -499,6 +537,47 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       setQiError(err instanceof Error ? err.message : 'Could not save quick item.');
     } finally {
       setQiSaving(false);
+    }
+  };
+
+  const handleCopyShareCode = async (item: QuickItem) => {
+    if (!item.shareCode) return;
+    try {
+      await navigator.clipboard?.writeText(item.shareCode);
+      setCopiedShareCodeId(item.id);
+      setTimeout(() => {
+        setCopiedShareCodeId((prev) => (prev === item.id ? null : prev));
+      }, 1800);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  };
+
+  const handleToggleShare = async (item: QuickItem) => {
+    setQiError(null);
+    setTogglingShareId(item.id);
+    try {
+      await onToggleShareQuickItem(item.id, !item.isShared);
+    } catch (err) {
+      setQiError(
+        err instanceof Error ? err.message : 'Could not update quick item sharing.'
+      );
+    } finally {
+      setTogglingShareId(null);
+    }
+  };
+
+  const handleCloneCommunityQuickItem = async (item: QuickItem) => {
+    setQiError(null);
+    setCloningQuickId(item.id);
+    try {
+      await onCloneQuickItem(item.id);
+    } catch (err) {
+      setQiError(
+        err instanceof Error ? err.message : 'Could not save community quick item.'
+      );
+    } finally {
+      setCloningQuickId(null);
     }
   };
 
@@ -1104,7 +1183,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                     </button>
                   </div>
 
-                  {quickItems.length > 0 && (
+                  {(quickItems.length > 0 || communityOnlyQuickItems.length > 0) && (
                     <div>
                       <label className="block text-xs font-semibold text-[#476355] mb-1">
                         Saved Quick Items
@@ -1117,17 +1196,33 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                             setSelectedQuickItemId(0);
                             return;
                           }
-                          const found = quickItems.find((q) => q.id === id);
+                          const found = [...quickItems, ...communityOnlyQuickItems].find(
+                            (q) => q.id === id
+                          );
                           if (found) applyQuickItemToForm(found);
                         }}
                         className="w-full min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
                       >
                         <option value="">-- Choose a saved quick item (optional) --</option>
-                        {quickItems.map((q) => (
-                          <option key={q.id} value={q.id}>
-                            {q.name} · {q.netCarbs}g net · {q.calories} kcal ({q.servingNote})
-                          </option>
-                        ))}
+                        {quickItems.length > 0 && (
+                          <optgroup label="My Quick Items">
+                            {quickItems.map((q) => (
+                              <option key={q.id} value={q.id}>
+                                {q.name} · {q.netCarbs}g net · {q.calories} kcal ({q.servingNote})
+                                {q.isShared ? ' · Shared' : ''}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {communityOnlyQuickItems.length > 0 && (
+                          <optgroup label="Shared by Community">
+                            {communityOnlyQuickItems.map((q) => (
+                              <option key={q.id} value={q.id}>
+                                {q.name} · {q.netCarbs}g net · {q.calories} kcal ({q.servingNote}) — by {q.authorName || 'Member'}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                       </select>
                     </div>
                   )}
@@ -1189,17 +1284,35 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                     </div>
                   </div>
 
-                  <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={saveAsQuickItem}
-                      onChange={(e) => setSaveAsQuickItem(e.target.checked)}
-                      className="w-4 h-4 accent-[#15803D]"
-                    />
-                    <span className="text-xs font-semibold text-[#132A20]">
-                      Save this item for future quick adds
-                    </span>
-                  </label>
+                  <div className="p-3 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] space-y-2.5">
+                    <label className="flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={saveAsQuickItem}
+                        onChange={(e) => {
+                          setSaveAsQuickItem(e.target.checked);
+                          if (!e.target.checked) setSaveShareQuickItem(false);
+                        }}
+                        className="w-4 h-4 accent-[#15803D]"
+                      />
+                      <span className="text-xs font-semibold text-[#132A20]">
+                        Save this item for future quick adds
+                      </span>
+                    </label>
+                    {saveAsQuickItem && allowCommunitySharing && (
+                      <label className="flex items-center gap-2.5 pl-6 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={saveShareQuickItem}
+                          onChange={(e) => setSaveShareQuickItem(e.target.checked)}
+                          className="w-4 h-4 accent-[#15803D]"
+                        />
+                        <span className="text-xs font-medium text-[#476355]">
+                          Share this quick entry with other users
+                        </span>
+                      </label>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1348,6 +1461,20 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 </div>
               </div>
 
+              {allowCommunitySharing && (
+                <label className="flex items-center gap-2.5 pt-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={qiShared}
+                    onChange={(e) => setQiShared(e.target.checked)}
+                    className="w-4 h-4 accent-[#15803D]"
+                  />
+                  <span className="text-xs font-semibold text-[#132A20]">
+                    Share with other users in Community Library
+                  </span>
+                </label>
+              )}
+
               {qiError && (
                 <p role="alert" className="text-xs font-medium text-[#DC2626]">{qiError}</p>
               )}
@@ -1376,64 +1503,209 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
               </div>
             </form>
 
-            {quickItems.length === 0 ? (
-              <p className="text-sm text-[#527062] text-center py-6">
-                No saved quick items yet. Add one above or check "Save this item for future quick adds" in Quick Entry.
-              </p>
-            ) : (
-              <div className="divide-y divide-[#EDF5EF]">
-                {quickItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className="py-3 flex flex-wrap items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="text-sm font-semibold text-[#132A20] truncate">
-                        {item.name} <span className="text-xs font-normal text-[#527062]">({item.servingNote})</span>
-                      </p>
-                      <p className="text-xs font-mono text-[#527062] tabular-nums">
-                        {item.netCarbs}g net · {item.protein}g P · {item.fat}g F · {item.calories} kcal
-                      </p>
-                    </div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-[#476355]">
+                  My Quick Items ({quickItems.length})
+                </h4>
+              </div>
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          applyQuickItemToForm(item);
-                          setManageQuickOpen(false);
-                          openModal(mealSlot, 'custom');
-                          setCustomName(item.name);
-                          setCustomServingNote(item.servingNote || '1 serving');
-                          setCustomCals(String(item.calories));
-                          setCustomProtein(String(item.protein));
-                          setCustomFat(String(item.fat));
-                          setCustomTotalCarbs(String(item.totalCarbs));
-                          setCustomFiber(String(item.fiber));
-                        }}
-                        className="min-h-[36px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold cursor-pointer"
+              {quickItems.length === 0 ? (
+                <p className="text-sm text-[#527062] text-center py-5">
+                  No saved quick items yet. Add one above or check &ldquo;Save this item for future quick adds&rdquo; in Quick Entry.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#EDF5EF]">
+                  {quickItems.map((item) => {
+                    const isSharingBusy = togglingShareId === item.id;
+                    const shareDisabled =
+                      isSharingBusy || (!item.isShared && !allowCommunitySharing);
+                    return (
+                      <div
+                        key={item.id}
+                        className="py-3 flex flex-wrap items-center justify-between gap-3"
                       >
-                        Use
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => startEditQuickItem(item)}
-                        aria-label={`Edit ${item.name}`}
-                        className="min-h-[36px] min-w-[36px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:bg-[#F6FAF7] cursor-pointer"
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-semibold text-[#132A20] truncate">
+                              {item.name}{' '}
+                              <span className="text-xs font-normal text-[#527062]">
+                                ({item.servingNote})
+                              </span>
+                            </p>
+                            {item.isShared && item.shareCode && (
+                              <button
+                                type="button"
+                                onClick={() => handleCopyShareCode(item)}
+                                title="Copy share code"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EDF5EF] border border-[#A7D7B8] text-[11px] font-mono font-semibold text-[#15803D] hover:bg-[#DCFCE7] cursor-pointer"
+                              >
+                                <span>{item.shareCode}</span>
+                                <Copy className="w-3 h-3" />
+                                {copiedShareCodeId === item.id && (
+                                  <span className="font-sans text-[10px]">Copied</span>
+                                )}
+                              </button>
+                            )}
+                            {item.isShared && (item.cloneCount ?? 0) > 0 && (
+                              <span className="text-[11px] text-[#527062]">
+                                · Saved by {item.cloneCount}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-mono text-[#527062] tabular-nums">
+                            {item.netCarbs}g net · {item.protein}g P · {item.fat}g F · {item.calories} kcal
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              applyQuickItemToForm(item);
+                              setManageQuickOpen(false);
+                              openModal(mealSlot, 'custom');
+                              setCustomName(item.name);
+                              setCustomServingNote(item.servingNote || '1 serving');
+                              setCustomCals(String(item.calories));
+                              setCustomProtein(String(item.protein));
+                              setCustomFat(String(item.fat));
+                              setCustomTotalCarbs(String(item.totalCarbs));
+                              setCustomFiber(String(item.fiber));
+                            }}
+                            className="min-h-[38px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold cursor-pointer"
+                          >
+                            Use
+                          </button>
+                          {(allowCommunitySharing || item.isShared) && (
+                            <button
+                              type="button"
+                              disabled={shareDisabled}
+                              onClick={() => handleToggleShare(item)}
+                              title={
+                                item.isShared
+                                  ? 'Shared with community (click to make private)'
+                                  : 'Private (click to share with community)'
+                              }
+                              aria-label={
+                                item.isShared
+                                  ? `Make ${item.name} private`
+                                  : `Share ${item.name} with community`
+                              }
+                              className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                                item.isShared
+                                  ? 'border-[#A7D7B8] bg-[#EDF5EF] text-[#15803D] hover:bg-[#DCFCE7]'
+                                  : 'border-[#D4E2D7] bg-white text-[#476355] hover:bg-[#F6FAF7]'
+                              }`}
+                            >
+                              {isSharingBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : item.isShared ? (
+                                <Globe className="w-3.5 h-3.5" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5" />
+                              )}
+                              <span className="hidden sm:inline">
+                                {item.isShared ? 'Shared' : 'Share'}
+                              </span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => startEditQuickItem(item)}
+                            aria-label={`Edit ${item.name}`}
+                            className="min-h-[38px] min-w-[38px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:bg-[#F6FAF7] cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteQuickItem(item.id)}
+                            aria-label={`Delete ${item.name}`}
+                            className="min-h-[38px] min-w-[38px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {communityOnlyQuickItems.length > 0 && (
+              <div className="pt-3 border-t border-[#EDF5EF] space-y-2">
+                <div className="flex items-center gap-1.5">
+                  <Share2 className="w-3.5 h-3.5 text-[#15803D]" />
+                  <h4 className="text-xs font-bold uppercase tracking-wide text-[#476355]">
+                    Shared by Community ({communityOnlyQuickItems.length})
+                  </h4>
+                </div>
+                <div className="divide-y divide-[#EDF5EF]">
+                  {communityOnlyQuickItems.map((item) => {
+                    const isCloning = cloningQuickId === item.id;
+                    return (
+                      <div
+                        key={item.id}
+                        className="py-3 flex flex-wrap items-center justify-between gap-3"
                       >
-                        <Edit3 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteQuickItem(item.id)}
-                        aria-label={`Delete ${item.name}`}
-                        className="min-h-[36px] min-w-[36px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-semibold text-[#132A20] truncate">
+                              {item.name}{' '}
+                              <span className="text-xs font-normal text-[#527062]">
+                                ({item.servingNote})
+                              </span>
+                            </p>
+                            {item.shareCode && (
+                              <span className="px-2 py-0.5 rounded-md bg-[#F6FAF7] border border-[#E2EBE4] text-[11px] font-mono text-[#476355]">
+                                {item.shareCode}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-mono text-[#527062] tabular-nums">
+                            {item.netCarbs}g net · {item.protein}g P · {item.fat}g F · {item.calories} kcal
+                            <span className="font-sans"> · by {item.authorName || 'Member'}</span>
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              applyQuickItemToForm(item);
+                              setManageQuickOpen(false);
+                              openModal(mealSlot, 'custom');
+                              setCustomName(item.name);
+                              setCustomServingNote(item.servingNote || '1 serving');
+                              setCustomCals(String(item.calories));
+                              setCustomProtein(String(item.protein));
+                              setCustomFat(String(item.fat));
+                              setCustomTotalCarbs(String(item.totalCarbs));
+                              setCustomFiber(String(item.fiber));
+                            }}
+                            className="min-h-[38px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold cursor-pointer"
+                          >
+                            Use
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isCloning}
+                            onClick={() => handleCloneCommunityQuickItem(item)}
+                            className="min-h-[38px] px-3 rounded-lg border border-[#D4E2D7] bg-white hover:bg-[#F6FAF7] text-[#132A20] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                          >
+                            {isCloning ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5 text-[#15803D]" />
+                            )}
+                            <span>Save to Mine</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>

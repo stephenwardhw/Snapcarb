@@ -135,9 +135,16 @@ CREATE TABLE IF NOT EXISTS "quick_items" (
   "total_carbs" double precision DEFAULT 0 NOT NULL,
   "fiber" double precision DEFAULT 0 NOT NULL,
   "net_carbs" double precision DEFAULT 0 NOT NULL,
+  "is_shared" boolean DEFAULT false NOT NULL,
+  "share_code" text UNIQUE,
+  "clone_count" integer DEFAULT 0 NOT NULL,
   "created_at" timestamp DEFAULT now(),
   "updated_at" timestamp DEFAULT now()
 );
+
+ALTER TABLE "quick_items" ADD COLUMN IF NOT EXISTS "is_shared" boolean DEFAULT false NOT NULL;
+ALTER TABLE "quick_items" ADD COLUMN IF NOT EXISTS "share_code" text;
+ALTER TABLE "quick_items" ADD COLUMN IF NOT EXISTS "clone_count" integer DEFAULT 0 NOT NULL;
 
 CREATE TABLE IF NOT EXISTS "weight_logs" (
   "id" serial PRIMARY KEY NOT NULL,

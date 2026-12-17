@@ -83,6 +83,7 @@ export default function App() {
   const [meals, setMeals] = useState<Meal[]>([]);
   const [sharedMeals, setSharedMeals] = useState<Meal[]>([]);
   const [quickItems, setQuickItems] = useState<QuickItem[]>([]);
+  const [sharedQuickItems, setSharedQuickItems] = useState<QuickItem[]>([]);
   const [weightLogs, setWeightLogs] = useState<WeightLogEntry[]>([]);
   const [dailyEntries, setDailyEntries] = useState<DailyLogEntry[]>([]);
   const [dailyTotals, setDailyTotals] = useState<MacroTotals>({
@@ -160,11 +161,12 @@ export default function App() {
     setAllowCommunitySharing(meData.appPolicy?.allowCommunitySharing !== false);
     setAnnouncement(meData.appPolicy?.announcement || '');
 
-    const [ingRes, mealsRes, sharedRes, quickRes, weightRes] = await Promise.all([
+    const [ingRes, mealsRes, sharedRes, quickRes, sharedQuickRes, weightRes] = await Promise.all([
       authFetch('/api/ingredients'),
       authFetch('/api/meals'),
       authFetch('/api/meals/shared'),
       authFetch('/api/quick-items'),
+      authFetch('/api/quick-items/shared'),
       authFetch('/api/weight-logs'),
     ]);
 
@@ -172,6 +174,7 @@ export default function App() {
     if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
     if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
     if (quickRes.ok) setQuickItems((await quickRes.json()).quickItems ?? []);
+    if (sharedQuickRes.ok) setSharedQuickItems((await sharedQuickRes.json()).quickItems ?? []);
     if (weightRes.ok) setWeightLogs((await weightRes.json()).weightLogs ?? []);
 
     await Promise.all([
@@ -494,6 +497,15 @@ export default function App() {
     return body.result as IngredientLookupResult;
   };
 
+  const refreshQuickItems = async () => {
+    const [quickRes, sharedQuickRes] = await Promise.all([
+      authFetch('/api/quick-items'),
+      authFetch('/api/quick-items/shared'),
+    ]);
+    if (quickRes.ok) setQuickItems((await quickRes.json()).quickItems ?? []);
+    if (sharedQuickRes.ok) setSharedQuickItems((await sharedQuickRes.json()).quickItems ?? []);
+  };
+
   const handleSaveQuickItem = async (payload: {
     name: string;
     servingNote: string;
@@ -502,6 +514,7 @@ export default function App() {
     fat: number;
     totalCarbs: number;
     fiber: number;
+    isShared?: boolean;
   }): Promise<QuickItem> => {
     const res = await authFetch('/api/quick-items', {
       method: 'POST',
@@ -510,7 +523,7 @@ export default function App() {
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || 'Could not save quick item.');
     const created: QuickItem = body.quickItem;
-    setQuickItems((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
+    await refreshQuickItems();
     return created;
   };
 
@@ -524,6 +537,7 @@ export default function App() {
       fat: number;
       totalCarbs: number;
       fiber: number;
+      isShared?: boolean;
     }
   ): Promise<QuickItem> => {
     const res = await authFetch(`/api/quick-items/${id}`, {
@@ -533,16 +547,53 @@ export default function App() {
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || 'Could not update quick item.');
     const updated: QuickItem = body.quickItem;
-    setQuickItems((prev) =>
-      prev.map((q) => (q.id === id ? updated : q)).sort((a, b) => a.name.localeCompare(b.name))
-    );
+    await refreshQuickItems();
     return updated;
+  };
+
+  const handleToggleShareQuickItem = async (id: number, isShared: boolean) => {
+    const res = await authFetch(`/api/quick-items/${id}/share`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isShared }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || 'Could not update quick item sharing.');
+    await refreshQuickItems();
+  };
+
+  const handleCloneQuickItem = async (id: number) => {
+    const res = await authFetch(`/api/quick-items/${id}/clone`, { method: 'POST' });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || 'Could not clone quick item.');
+    await refreshQuickItems();
+  };
+
+  const handleQuickLogQuickItem = async (item: QuickItem) => {
+    await handleLogMeal({
+      entryName: item.name,
+      calories: item.calories,
+      protein: item.protein,
+      fat: item.fat,
+      totalCarbs: item.totalCarbs,
+      fiber: item.fiber,
+      mealSlot: 'Snack',
+      logDate: selectedDate,
+      notes: item.servingNote,
+    });
+    setActiveTab('today');
+  };
+
+  const handleLookupQuickShareCode = async (code: string): Promise<QuickItem | null> => {
+    const res = await authFetch(`/api/quick-items/share-lookup/${encodeURIComponent(code)}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data.quickItem ?? null;
   };
 
   const handleDeleteQuickItem = async (id: number) => {
     const res = await authFetch(`/api/quick-items/${id}`, { method: 'DELETE' });
     if (res.ok) {
-      setQuickItems((prev) => prev.filter((q) => q.id !== id));
+      await refreshQuickItems();
     }
   };
 
@@ -846,6 +897,8 @@ export default function App() {
               sharedMeals={sharedMeals}
               ingredients={ingredients}
               quickItems={quickItems}
+              sharedQuickItems={sharedQuickItems}
+              allowCommunitySharing={allowCommunitySharing}
               loading={logsLoading}
               onLogMeal={handleLogMeal}
               onMoveLog={handleMoveLog}
@@ -853,6 +906,8 @@ export default function App() {
               onSaveQuickItem={handleSaveQuickItem}
               onUpdateQuickItem={handleUpdateQuickItem}
               onDeleteQuickItem={handleDeleteQuickItem}
+              onToggleShareQuickItem={handleToggleShareQuickItem}
+              onCloneQuickItem={handleCloneQuickItem}
               onParseNutritionLabel={handleParseNutritionLabel}
             />
           )}
@@ -875,9 +930,13 @@ export default function App() {
           {activeTab === 'community' && (
             <CommunityView
               sharedMeals={sharedMeals}
+              sharedQuickItems={sharedQuickItems}
               onCloneMeal={handleCloneMeal}
               onLogSharedMeal={handleQuickLogMeal}
               onLookupCode={handleLookupShareCode}
+              onCloneQuickItem={handleCloneQuickItem}
+              onLogSharedQuickItem={handleQuickLogQuickItem}
+              onLookupQuickCode={handleLookupQuickShareCode}
             />
           )}
 
