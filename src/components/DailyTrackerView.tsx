@@ -63,6 +63,21 @@ interface DailyTrackerViewProps {
     notes?: string;
   }) => Promise<void>;
   onMoveLog: (id: number, targetDate: string, targetSlot: string) => Promise<void>;
+  onUpdateLog: (
+    id: number,
+    payload: {
+      entryName?: string;
+      servings?: number;
+      calories?: number;
+      protein?: number;
+      fat?: number;
+      totalCarbs?: number;
+      fiber?: number;
+      notes?: string;
+      mealSlot?: string;
+      logDate?: string;
+    }
+  ) => Promise<void>;
   onDeleteLog: (id: number) => Promise<void>;
   onSaveQuickItem: (payload: {
     name: string;
@@ -181,6 +196,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   loading,
   onLogMeal,
   onMoveLog,
+  onUpdateLog,
   onDeleteLog,
   onSaveQuickItem,
   onUpdateQuickItem,
@@ -246,6 +262,19 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     targetDate: string;
     targetSlot: string;
   } | null>(null);
+
+  // Edit Logged Entry Macros Modal
+  const [editingEntry, setEditingEntry] = useState<DailyLogEntry | null>(null);
+  const [editEntryName, setEditEntryName] = useState('');
+  const [editEntryServings, setEditEntryServings] = useState('1');
+  const [editEntryCals, setEditEntryCals] = useState('0');
+  const [editEntryProtein, setEditEntryProtein] = useState('0');
+  const [editEntryFat, setEditEntryFat] = useState('0');
+  const [editEntryTotalCarbs, setEditEntryTotalCarbs] = useState('0');
+  const [editEntryFiber, setEditEntryFiber] = useState('0');
+  const [editEntryNotes, setEditEntryNotes] = useState('');
+  const [editSubmitting, setEditSubmitting] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
 
   const weekDays = useMemo(() => buildWeekStrip(selectedDate), [selectedDate]);
   const allAvailableMeals = useMemo(() => {
@@ -633,6 +662,88 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     }
   };
 
+  const openEditLogModal = (entry: DailyLogEntry) => {
+    setEditingEntry(entry);
+    setEditEntryName(entry.entryName);
+    setEditEntryServings(String(entry.servings ?? 1));
+    setEditEntryCals(String(entry.calories));
+    setEditEntryProtein(String(entry.protein));
+    setEditEntryFat(String(entry.fat));
+    setEditEntryTotalCarbs(String(entry.totalCarbs));
+    setEditEntryFiber(String(entry.fiber));
+    setEditEntryNotes(entry.notes || '');
+    setEditError(null);
+  };
+
+  const handleScaleEditMacrosByServings = () => {
+    if (!editingEntry) return;
+    const nextServings = Number(editEntryServings);
+    const origServings = Number(editingEntry.servings) || 1;
+    if (!Number.isFinite(nextServings) || nextServings <= 0 || origServings <= 0) {
+      setEditError('Enter a valid servings value greater than 0 to scale macros.');
+      return;
+    }
+    const factor = nextServings / origServings;
+    setEditEntryCals(String(roundMacro(editingEntry.calories * factor)));
+    setEditEntryProtein(String(roundMacro(editingEntry.protein * factor)));
+    setEditEntryFat(String(roundMacro(editingEntry.fat * factor)));
+    setEditEntryTotalCarbs(String(roundMacro(editingEntry.totalCarbs * factor)));
+    setEditEntryFiber(String(roundMacro(editingEntry.fiber * factor)));
+    setEditError(null);
+  };
+
+  const handleConfirmEditLog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingEntry) return;
+
+    const cleanName = editEntryName.trim();
+    if (!cleanName) {
+      setEditError('Enter a food name.');
+      return;
+    }
+
+    const parsedServings = Number(editEntryServings);
+    if (!Number.isFinite(parsedServings) || parsedServings <= 0) {
+      setEditError('Servings must be greater than 0.');
+      return;
+    }
+
+    const calories = Number(editEntryCals);
+    const protein = Number(editEntryProtein);
+    const fat = Number(editEntryFat);
+    const totalCarbs = Number(editEntryTotalCarbs);
+    const fiber = Number(editEntryFiber);
+
+    if (
+      [calories, protein, fat, totalCarbs, fiber].some(
+        (n) => !Number.isFinite(n) || n < 0
+      )
+    ) {
+      setEditError('Macro values must be 0 or greater.');
+      return;
+    }
+
+    setEditError(null);
+    setEditSubmitting(true);
+    try {
+      await onUpdateLog(editingEntry.id, {
+        entryName: cleanName,
+        servings: parsedServings,
+        calories,
+        protein,
+        fat,
+        totalCarbs,
+        fiber,
+        notes: editEntryNotes.trim(),
+      });
+      setEditingEntry(null);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Unable to update logged item.');
+    } finally {
+      setEditSubmitting(false);
+    }
+  };
+
   const progressBars = [
     ...(isCalorieFocus
       ? [
@@ -929,6 +1040,16 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                           </p>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditLogModal(item)}
+                            title="Edit macros and details"
+                            aria-label={`Edit macros for ${item.entryName}`}
+                            className="min-h-[38px] min-w-[38px] px-2 rounded-lg flex items-center justify-center gap-1 text-xs font-semibold text-[#476355] hover:text-[#15803D] hover:bg-[#EDF5EF] transition-colors cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span className="hidden sm:inline">Edit</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() => openMoveModal(item)}
@@ -1810,6 +1931,209 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                   className="min-h-[44px] px-5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
                 >
                   {moveSubmitting ? 'Moving...' : 'Move Item'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Edit Logged Item Macros Modal */}
+      {editingEntry && (
+        <div
+          className="fixed inset-0 z-[59] bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit logged food macros"
+        >
+          <div className="bg-white w-full sm:max-w-lg rounded-t-3xl sm:rounded-3xl border border-[#E2EBE4] p-6 max-h-[90vh] overflow-y-auto space-y-4">
+            <div className="flex items-center justify-between pb-3 border-b border-[#EDF5EF]">
+              <div className="flex items-center gap-2">
+                <Edit3 className="w-4 h-4 text-[#15803D]" />
+                <h3 className="font-display text-lg font-bold text-[#132A20]">
+                  Edit Logged Item
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingEntry(null)}
+                className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-[#527062] hover:bg-[#F6FAF7] cursor-pointer"
+                aria-label="Close edit modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmEditLog} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-[#476355] mb-1">
+                    Food Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editEntryName}
+                    onChange={(e) => setEditEntryName(e.target.value)}
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-[#476355] mb-1">
+                    Servings
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    required
+                    value={editEntryServings}
+                    onChange={(e) => setEditEntryServings(e.target.value)}
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white font-mono text-sm tabular-nums"
+                  />
+                </div>
+              </div>
+
+              {Number(editEntryServings) > 0 &&
+                editingEntry.servings > 0 &&
+                Math.abs(Number(editEntryServings) - editingEntry.servings) > 0.001 && (
+                  <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D7]">
+                    <span className="text-xs text-[#476355]">
+                      Changed servings from {editingEntry.servings} to {editEntryServings}.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleScaleEditMacrosByServings}
+                      className="min-h-[34px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold whitespace-nowrap cursor-pointer"
+                    >
+                      Scale Macros
+                    </button>
+                  </div>
+                )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">
+                    Calories
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    required
+                    value={editEntryCals}
+                    onChange={(e) => setEditEntryCals(e.target.value)}
+                    className="w-full min-h-[42px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">
+                    Protein (g)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    required
+                    value={editEntryProtein}
+                    onChange={(e) => setEditEntryProtein(e.target.value)}
+                    className="w-full min-h-[42px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">
+                    Fat (g)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    required
+                    value={editEntryFat}
+                    onChange={(e) => setEditEntryFat(e.target.value)}
+                    className="w-full min-h-[42px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">
+                    Total Carbs (g)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    required
+                    value={editEntryTotalCarbs}
+                    onChange={(e) => setEditEntryTotalCarbs(e.target.value)}
+                    className="w-full min-h-[42px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">
+                    Fiber (g)
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0"
+                    required
+                    value={editEntryFiber}
+                    onChange={(e) => setEditEntryFiber(e.target.value)}
+                    className="w-full min-h-[42px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#476355] mb-1">
+                  Notes (optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={200}
+                  value={editEntryNotes}
+                  onChange={(e) => setEditEntryNotes(e.target.value)}
+                  placeholder="Optional notes"
+                  className="w-full min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                />
+              </div>
+
+              {(() => {
+                const tc = Math.max(0, Number(editEntryTotalCarbs) || 0);
+                const fb = Math.max(0, Math.min(tc, Number(editEntryFiber) || 0));
+                const nc = roundMacro(tc - fb);
+                return (
+                  <div className="p-3.5 rounded-xl bg-[#EDF5EF] flex items-center justify-between text-xs font-mono tabular-nums">
+                    <span className="font-semibold text-[#15803D]">
+                      {nc}g net carbs
+                    </span>
+                    <span className="text-[#476355]">
+                      {roundMacro(Math.max(0, Number(editEntryProtein) || 0))}g P ·{' '}
+                      {roundMacro(Math.max(0, Number(editEntryFat) || 0))}g F ·{' '}
+                      {roundMacro(Math.max(0, Number(editEntryCals) || 0))} kcal
+                    </span>
+                  </div>
+                );
+              })()}
+
+              {editError && (
+                <p role="alert" className="text-xs font-medium text-[#DC2626]">{editError}</p>
+              )}
+
+              <div className="flex items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingEntry(null)}
+                  className="min-h-[44px] px-4 rounded-xl border border-[#D4E2D7] text-sm font-semibold text-[#476355] hover:bg-[#F6FAF7] cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={editSubmitting}
+                  className="min-h-[44px] px-5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+                >
+                  {editSubmitting ? 'Saving...' : 'Save Changes'}
                 </button>
               </div>
             </form>

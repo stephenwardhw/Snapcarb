@@ -402,6 +402,32 @@ export default function App() {
     await Promise.all([loadLogsForDate(selectedDate), loadAnalytics(analyticsDays)]);
   };
 
+  const handleUpdateLog = async (
+    id: number,
+    payload: {
+      entryName?: string;
+      servings?: number;
+      calories?: number;
+      protein?: number;
+      fat?: number;
+      totalCarbs?: number;
+      fiber?: number;
+      notes?: string;
+      mealSlot?: string;
+      logDate?: string;
+    }
+  ) => {
+    const res = await authFetch(`/api/logs/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || 'Could not update logged item.');
+    }
+    await Promise.all([loadLogsForDate(selectedDate), loadAnalytics(analyticsDays)]);
+  };
+
   const handleSaveMeal = async (payload: {
     id?: number;
     name: string;
@@ -901,6 +927,7 @@ export default function App() {
               allowCommunitySharing={allowCommunitySharing}
               loading={logsLoading}
               onLogMeal={handleLogMeal}
+              onUpdateLog={handleUpdateLog}
               onMoveLog={handleMoveLog}
               onDeleteLog={handleDeleteLog}
               onSaveQuickItem={handleSaveQuickItem}

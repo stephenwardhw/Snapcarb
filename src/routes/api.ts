@@ -1109,11 +1109,92 @@ apiRouter.patch('/logs/:id', async (req: AuthRequest, res) => {
       nextMealSlot = String(rawSlot);
     }
 
+    let nextEntryName = existing.entryName;
+    if (req.body?.entryName !== undefined) {
+      const cleanName = String(req.body.entryName).trim().slice(0, 90);
+      if (!cleanName) {
+        res.status(400).json({ error: 'Food name cannot be empty.' });
+        return;
+      }
+      nextEntryName = cleanName;
+    }
+
+    let nextServings = existing.servings;
+    if (req.body?.servings !== undefined) {
+      const parsedServings = Number(req.body.servings);
+      if (!Number.isFinite(parsedServings) || parsedServings <= 0) {
+        res.status(400).json({ error: 'Servings must be greater than 0.' });
+        return;
+      }
+      nextServings = Math.max(0.01, Math.min(100, roundMacro(parsedServings)));
+    }
+
+    const parseNonNegativeMacro = (raw: unknown, label: string): number | null => {
+      const val = Number(raw);
+      if (!Number.isFinite(val) || val < 0) {
+        res.status(400).json({ error: `${label} must be 0 or greater.` });
+        return null;
+      }
+      return roundMacro(val);
+    };
+
+    let nextCalories = existing.calories;
+    if (req.body?.calories !== undefined) {
+      const val = parseNonNegativeMacro(req.body.calories, 'Calories');
+      if (val === null) return;
+      nextCalories = val;
+    }
+
+    let nextProtein = existing.protein;
+    if (req.body?.protein !== undefined) {
+      const val = parseNonNegativeMacro(req.body.protein, 'Protein');
+      if (val === null) return;
+      nextProtein = val;
+    }
+
+    let nextFat = existing.fat;
+    if (req.body?.fat !== undefined) {
+      const val = parseNonNegativeMacro(req.body.fat, 'Fat');
+      if (val === null) return;
+      nextFat = val;
+    }
+
+    let nextTotalCarbs = existing.totalCarbs;
+    if (req.body?.totalCarbs !== undefined) {
+      const val = parseNonNegativeMacro(req.body.totalCarbs, 'Total carbs');
+      if (val === null) return;
+      nextTotalCarbs = val;
+    }
+
+    let nextFiber = existing.fiber;
+    if (req.body?.fiber !== undefined) {
+      const val = parseNonNegativeMacro(req.body.fiber, 'Fiber');
+      if (val === null) return;
+      nextFiber = val;
+    }
+
+    nextFiber = roundMacro(Math.max(0, Math.min(nextTotalCarbs, nextFiber)));
+    const nextNetCarbs = roundMacro(Math.max(0, nextTotalCarbs - nextFiber));
+
+    const nextNotes =
+      req.body?.notes !== undefined
+        ? String(req.body.notes ?? '').trim().slice(0, 200)
+        : existing.notes;
+
     const [updated] = await db
       .update(dailyLogs)
       .set({
         logDate: nextLogDate,
         mealSlot: nextMealSlot,
+        entryName: nextEntryName,
+        servings: nextServings,
+        calories: nextCalories,
+        protein: nextProtein,
+        fat: nextFat,
+        totalCarbs: nextTotalCarbs,
+        fiber: nextFiber,
+        netCarbs: nextNetCarbs,
+        notes: nextNotes,
       })
       .where(and(eq(dailyLogs.id, logId), eq(dailyLogs.userId, dbUser.id)))
       .returning();
@@ -1121,12 +1202,16 @@ apiRouter.patch('/logs/:id', async (req: AuthRequest, res) => {
     logPm2(
       'INFO',
       'LOG',
-      `Moved log entry "${updated.entryName}" for ${dbUser.email} from ${existing.logDate} (${existing.mealSlot}) to ${updated.logDate} (${updated.mealSlot})`
+      `Updated log entry "${updated.entryName}" for ${dbUser.email} on ${updated.logDate} (${updated.mealSlot})`,
+      {
+        netCarbs: updated.netCarbs,
+        calories: updated.calories,
+      }
     );
     res.json({ entry: updated });
   } catch (error) {
-    console.error('Failed to move daily log:', error);
-    res.status(500).json({ error: 'Unable to move log entry.' });
+    console.error('Failed to update daily log:', error);
+    res.status(500).json({ error: 'Unable to update log entry.' });
   }
 });
 
