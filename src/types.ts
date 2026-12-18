@@ -54,6 +54,15 @@ export interface IngredientLookupResult {
   netCarbsPer100g: number;
   source: string;
   barcode?: string;
+  servingSize?: string;
+  servingMacros?: {
+    calories: number;
+    protein: number;
+    fat: number;
+    totalCarbs: number;
+    fiber: number;
+    netCarbs: number;
+  };
 }
 
 export interface QuickItem {

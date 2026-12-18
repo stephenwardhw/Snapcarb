@@ -13,6 +13,15 @@ export interface IngredientLookupResult {
   fiberPer100g: number;
   netCarbsPer100g: number;
   source: string;
+  servingSize?: string;
+  servingMacros?: {
+    calories: number;
+    protein: number;
+    fat: number;
+    totalCarbs: number;
+    fiber: number;
+    netCarbs: number;
+  };
 }
 
 const ALLOWED_CATEGORIES = [
@@ -477,6 +486,15 @@ function inferCategoryFromTags(tags?: string[]): string {
   return 'Other';
 }
 
+function parseNutrimentNumber(v: unknown): number | null {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const parsed = Number(v);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return null;
+}
+
 export async function lookupIngredientByBarcode(
   barcode: string
 ): Promise<IngredientLookupResult & { barcode: string }> {
@@ -503,6 +521,7 @@ export async function lookupIngredientByBarcode(
       product_name?: string;
       brands?: string;
       categories_tags?: string[];
+      serving_size?: string;
       serving_quantity?: number | string;
       nutriments?: Record<string, unknown>;
     };
@@ -514,12 +533,12 @@ export async function lookupIngredientByBarcode(
 
   const p = data.product;
   const n = p.nutriments ?? {};
-  const kcal =
-    typeof n['energy-kcal_100g'] === 'number'
-      ? n['energy-kcal_100g']
-      : typeof n['energy_100g'] === 'number'
-        ? Number(n['energy_100g']) / 4.184
-        : 0;
+  const kcal100 =
+    parseNutrimentNumber(n['energy-kcal_100g']) ??
+    (() => {
+      const kj = parseNutrimentNumber(n['energy_100g']);
+      return kj !== null ? kj / 4.184 : 0;
+    })();
 
   const rawName = [p.brands?.split(',')[0]?.trim(), p.product_name?.trim()]
     .filter(Boolean)
@@ -532,15 +551,79 @@ export async function lookupIngredientByBarcode(
       category: inferCategoryFromTags(p.categories_tags),
       defaultUnit: 'g',
       gramsPerUnit: 1,
-      caloriesPer100g: kcal,
-      proteinPer100g: Number(n['proteins_100g']) || 0,
-      fatPer100g: Number(n['fat_100g']) || 0,
-      totalCarbsPer100g: Number(n['carbohydrates_100g']) || 0,
-      fiberPer100g: Number(n['fiber_100g']) || 0,
+      caloriesPer100g: kcal100,
+      proteinPer100g: parseNutrimentNumber(n['proteins_100g']) ?? 0,
+      fatPer100g: parseNutrimentNumber(n['fat_100g']) ?? 0,
+      totalCarbsPer100g: parseNutrimentNumber(n['carbohydrates_100g']) ?? 0,
+      fiberPer100g: parseNutrimentNumber(n['fiber_100g']) ?? 0,
     },
     `Product ${cleanCode}`,
     `Open Food Facts (${cleanCode})`
   );
 
-  return { ...normalized, barcode: cleanCode };
+  const servingQtyNum = parseNutrimentNumber(p.serving_quantity);
+  const rawServingLabel = typeof p.serving_size === 'string' ? p.serving_size.trim() : '';
+
+  const kcalServ =
+    parseNutrimentNumber(n['energy-kcal_serving']) ??
+    (() => {
+      const kj = parseNutrimentNumber(n['energy_serving']);
+      return kj !== null ? kj / 4.184 : null;
+    })();
+  const protServ = parseNutrimentNumber(n['proteins_serving']);
+  const fatServ = parseNutrimentNumber(n['fat_serving']);
+  const carbsServ = parseNutrimentNumber(n['carbohydrates_serving']);
+  const fiberServ = parseNutrimentNumber(n['fiber_serving']);
+
+  const hasServingNutriments =
+    kcalServ !== null ||
+    protServ !== null ||
+    fatServ !== null ||
+    carbsServ !== null;
+
+  let servingSize = rawServingLabel || '100 g';
+  let servingMacros = {
+    calories: normalized.caloriesPer100g,
+    protein: normalized.proteinPer100g,
+    fat: normalized.fatPer100g,
+    totalCarbs: normalized.totalCarbsPer100g,
+    fiber: normalized.fiberPer100g,
+    netCarbs: normalized.netCarbsPer100g,
+  };
+
+  if (hasServingNutriments) {
+    const tc = roundMacro(Math.max(0, carbsServ ?? 0));
+    const fb = roundMacro(Math.max(0, Math.min(tc, fiberServ ?? 0)));
+    servingSize =
+      rawServingLabel ||
+      (servingQtyNum && servingQtyNum > 0 ? `${servingQtyNum} g` : '1 serving');
+    servingMacros = {
+      calories: roundMacro(Math.max(0, kcalServ ?? 0)),
+      protein: roundMacro(Math.max(0, protServ ?? 0)),
+      fat: roundMacro(Math.max(0, fatServ ?? 0)),
+      totalCarbs: tc,
+      fiber: fb,
+      netCarbs: roundMacro(Math.max(0, tc - fb)),
+    };
+  } else if (servingQtyNum && servingQtyNum > 0) {
+    const scale = servingQtyNum / 100;
+    const tc = roundMacro(normalized.totalCarbsPer100g * scale);
+    const fb = roundMacro(Math.min(tc, normalized.fiberPer100g * scale));
+    servingSize = rawServingLabel || `${servingQtyNum} g`;
+    servingMacros = {
+      calories: roundMacro(normalized.caloriesPer100g * scale),
+      protein: roundMacro(normalized.proteinPer100g * scale),
+      fat: roundMacro(normalized.fatPer100g * scale),
+      totalCarbs: tc,
+      fiber: fb,
+      netCarbs: roundMacro(Math.max(0, tc - fb)),
+    };
+  }
+
+  return {
+    ...normalized,
+    barcode: cleanCode,
+    servingSize,
+    servingMacros,
+  };
 }

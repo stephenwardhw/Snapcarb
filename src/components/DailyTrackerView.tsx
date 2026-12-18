@@ -13,6 +13,7 @@ import {
   Loader2,
   Lock,
   Plus,
+  ScanBarcode,
   Search,
   Share2,
   Sparkles,
@@ -21,9 +22,11 @@ import {
   X,
 } from 'lucide-react';
 import { MacroRing } from './MacroRing.tsx';
+import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
 import type {
   DailyLogEntry,
   Ingredient,
+  IngredientLookupResult,
   MacroGoals,
   MacroTotals,
   Meal,
@@ -109,6 +112,7 @@ interface DailyTrackerViewProps {
     imageBase64: string,
     mimeType: string
   ) => Promise<NutritionLabelResult>;
+  onLookupBarcode: (code: string) => Promise<IngredientLookupResult>;
 }
 
 const SLOTS = ['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const;
@@ -204,6 +208,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   onToggleShareQuickItem,
   onCloneQuickItem,
   onParseNutritionLabel,
+  onLookupBarcode,
 }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [logMode, setLogMode] = useState<'meal' | 'ingredient' | 'custom'>('meal');
@@ -229,6 +234,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   const [saveShareQuickItem, setSaveShareQuickItem] = useState(false);
   const [labelScanning, setLabelScanning] = useState(false);
   const [labelScanNote, setLabelScanNote] = useState<string | null>(null);
+  const [barcodeTarget, setBarcodeTarget] = useState<'quick_entry' | 'quick_manager' | null>(null);
 
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -444,6 +450,46 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     } finally {
       setLabelScanning(false);
     }
+  };
+
+  const handleBarcodeDetectedForQuick = async (code: string) => {
+    const result = await onLookupBarcode(code);
+    const servingLabel = result.servingSize || '100 g';
+    const macros = result.servingMacros ?? {
+      calories: result.caloriesPer100g,
+      protein: result.proteinPer100g,
+      fat: result.fatPer100g,
+      totalCarbs: result.totalCarbsPer100g,
+      fiber: result.fiberPer100g,
+      netCarbs: result.netCarbsPer100g,
+    };
+
+    if (barcodeTarget === 'quick_manager') {
+      setQiError(null);
+      setQiName(result.matchedName);
+      setQiServing(servingLabel);
+      setQiCals(String(macros.calories));
+      setQiProtein(String(macros.protein));
+      setQiFat(String(macros.fat));
+      setQiCarbs(String(macros.totalCarbs));
+      setQiFiber(String(macros.fiber));
+      return;
+    }
+
+    setFormError(null);
+    setSelectedQuickItemId(0);
+    setCustomName(result.matchedName);
+    setCustomServingNote(servingLabel);
+    setCustomServings('1');
+    setCustomCals(String(macros.calories));
+    setCustomProtein(String(macros.protein));
+    setCustomFat(String(macros.fat));
+    setCustomTotalCarbs(String(macros.totalCarbs));
+    setCustomFiber(String(macros.fiber));
+    setSaveAsQuickItem(true);
+    setLabelScanNote(
+      `Scanned barcode ${code} (${servingLabel}): ${macros.netCarbs}g net carbs, ${macros.calories} kcal. Review and save!`
+    );
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1303,29 +1349,40 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
 
               {logMode === 'custom' && (
                 <div className="space-y-3">
-                  {/* Saved Quick Items Picker + Label Photo Scan */}
+                  {/* Saved Quick Items Picker + Barcode & Label Photo Scan */}
                   <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4]">
-                    <label className="min-h-[38px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                      {labelScanning ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Reading Label...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Camera className="w-3.5 h-3.5" />
-                          <span>Scan Nutrition Label</span>
-                        </>
-                      )}
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp,image/*"
-                        capture="environment"
-                        disabled={labelScanning}
-                        onChange={handleLabelUploadInQuickEntry}
-                        className="hidden"
-                      />
-                    </label>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setBarcodeTarget('quick_entry')}
+                        className="min-h-[38px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <ScanBarcode className="w-3.5 h-3.5" />
+                        <span>Scan Barcode</span>
+                      </button>
+
+                      <label className="min-h-[38px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                        {labelScanning ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Reading Label...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Camera className="w-3.5 h-3.5" />
+                            <span>Scan Nutrition Label</span>
+                          </>
+                        )}
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/*"
+                          capture="environment"
+                          disabled={labelScanning}
+                          onChange={handleLabelUploadInQuickEntry}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
 
                     <button
                       type="button"
@@ -1555,27 +1612,37 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 <span className="text-xs font-bold text-[#132A20]">
                   {editingQuickId ? 'Edit Quick Item' : 'Add New Quick Item'}
                 </span>
-                <label className="min-h-[34px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                  {qiScanning ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Scanning...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Camera className="w-3.5 h-3.5" />
-                      <span>Scan Nutrition Label</span>
-                    </>
-                  )}
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,image/*"
-                    capture="environment"
-                    disabled={qiScanning}
-                    onChange={handleLabelUploadInManager}
-                    className="hidden"
-                  />
-                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setBarcodeTarget('quick_manager')}
+                    className="min-h-[34px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <ScanBarcode className="w-3.5 h-3.5" />
+                    <span>Scan Barcode</span>
+                  </button>
+                  <label className="min-h-[34px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                    {qiScanning ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Scanning...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>Scan Nutrition Label</span>
+                      </>
+                    )}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/*"
+                      capture="environment"
+                      disabled={qiScanning}
+                      onChange={handleLabelUploadInManager}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
@@ -2187,6 +2254,12 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
           </div>
         </div>
       )}
+
+      <BarcodeScannerModal
+        open={barcodeTarget !== null}
+        onClose={() => setBarcodeTarget(null)}
+        onDetected={handleBarcodeDetectedForQuick}
+      />
     </div>
   );
 };

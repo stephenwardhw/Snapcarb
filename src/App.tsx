@@ -936,6 +936,7 @@ export default function App() {
               onToggleShareQuickItem={handleToggleShareQuickItem}
               onCloneQuickItem={handleCloneQuickItem}
               onParseNutritionLabel={handleParseNutritionLabel}
+              onLookupBarcode={handleLookupBarcode}
             />
           )}
 
