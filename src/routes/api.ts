@@ -950,7 +950,7 @@ apiRouter.post('/logs', async (req: AuthRequest, res) => {
     const notes = String(req.body?.notes ?? '').trim().slice(0, 200);
 
     let entryName = '';
-    let servings = Math.max(0.01, Math.min(20, Number(req.body?.servings) || 1));
+    let servings = Math.max(0.01, Math.min(100, Number(req.body?.servings) || 1));
     let mealId: number | null = null;
     let ingredientId: number | null = null;
     let calories = 0;

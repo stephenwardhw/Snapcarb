@@ -219,6 +219,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   const [selectedQuickItemId, setSelectedQuickItemId] = useState<number>(0);
   const [customName, setCustomName] = useState('');
   const [customServingNote, setCustomServingNote] = useState('1 serving');
+  const [customServings, setCustomServings] = useState('1');
   const [customCals, setCustomCals] = useState('250');
   const [customProtein, setCustomProtein] = useState('20');
   const [customFat, setCustomFat] = useState('16');
@@ -324,13 +325,14 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
         calories: m.calories,
       };
     }
-    const tc = Math.max(0, Number(customTotalCarbs) || 0);
-    const fb = Math.max(0, Math.min(tc, Number(customFiber) || 0));
+    const mult = Math.max(0.01, Number(customServings) || 1);
+    const tc = Math.max(0, Number(customTotalCarbs) || 0) * mult;
+    const fb = Math.max(0, Math.min(tc, (Number(customFiber) || 0) * mult));
     return {
       netCarbs: roundMacro(tc - fb),
-      protein: roundMacro(Number(customProtein) || 0),
-      fat: roundMacro(Number(customFat) || 0),
-      calories: roundMacro(Number(customCals) || 0),
+      protein: roundMacro((Number(customProtein) || 0) * mult),
+      fat: roundMacro((Number(customFat) || 0) * mult),
+      calories: roundMacro((Number(customCals) || 0) * mult),
     };
   }, [
     logMode,
@@ -339,6 +341,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     activeIng,
     ingQty,
     ingUnit,
+    customServings,
     customTotalCarbs,
     customFiber,
     customProtein,
@@ -386,6 +389,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     }
     setLabelScanNote(null);
     setFormError(null);
+    setCustomServings('1');
     setModalOpen(true);
   };
 
@@ -394,6 +398,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     setSelectedQuickItemId(item.id);
     setCustomName(item.name);
     setCustomServingNote(item.servingNote || '1 serving');
+    setCustomServings('1');
     setCustomCals(String(item.calories));
     setCustomProtein(String(item.protein));
     setCustomFat(String(item.fat));
@@ -424,6 +429,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       setSelectedQuickItemId(0);
       setCustomName(parsed.name);
       setCustomServingNote(parsed.servingSize || '1 serving');
+      setCustomServings('1');
       setCustomCals(String(parsed.calories));
       setCustomProtein(String(parsed.protein));
       setCustomFat(String(parsed.fat));
@@ -467,11 +473,15 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       } else {
         const cleanName = customName.trim();
         if (!cleanName) throw new Error('Enter a food name.');
-        const cals = Number(customCals) || 0;
-        const prot = Number(customProtein) || 0;
-        const fat = Number(customFat) || 0;
-        const carbs = Number(customTotalCarbs) || 0;
-        const fiber = Number(customFiber) || 0;
+        const servingsCount = Number(customServings);
+        if (!Number.isFinite(servingsCount) || servingsCount <= 0) {
+          throw new Error('Number of servings must be greater than 0.');
+        }
+        const cals = Math.max(0, Number(customCals) || 0);
+        const prot = Math.max(0, Number(customProtein) || 0);
+        const fat = Math.max(0, Number(customFat) || 0);
+        const carbs = Math.max(0, Number(customTotalCarbs) || 0);
+        const fiber = Math.max(0, Number(customFiber) || 0);
 
         if (saveAsQuickItem) {
           await onSaveQuickItem({
@@ -488,11 +498,12 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
 
         await onLogMeal({
           entryName: cleanName,
-          calories: cals,
-          protein: prot,
-          fat,
-          totalCarbs: carbs,
-          fiber,
+          servings: servingsCount,
+          calories: roundMacro(cals * servingsCount),
+          protein: roundMacro(prot * servingsCount),
+          fat: roundMacro(fat * servingsCount),
+          totalCarbs: roundMacro(carbs * servingsCount),
+          fiber: roundMacro(fiber * servingsCount),
           mealSlot,
           logDate: selectedDate,
           notes,
@@ -501,6 +512,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       setModalOpen(false);
       setNotes('');
       setCustomName('');
+      setCustomServings('1');
       setSaveAsQuickItem(false);
       setSaveShareQuickItem(false);
       setSelectedQuickItemId(0);
@@ -1036,6 +1048,13 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                             {item.entryName}
                           </p>
                           <p className="text-xs text-[#527062] font-mono tabular-nums mt-0.5">
+                            {item.servings &&
+                              Math.abs(item.servings - 1) > 0.001 &&
+                              !item.ingredientId && (
+                                <span className="text-[#15803D] font-semibold">
+                                  {item.servings} srv ·{' '}
+                                </span>
+                              )}
                             {item.netCarbs}g net · {item.protein}g P · {item.fat}g F · {item.calories} kcal
                           </p>
                         </div>
@@ -1152,6 +1171,23 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                       min="0.01"
                       value={servings}
                       onChange={(e) => setServings(e.target.value)}
+                      className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm font-mono tabular-nums"
+                    />
+                  </div>
+                )}
+
+                {logMode === 'custom' && (
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      Number of Servings
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      min="0.01"
+                      required
+                      value={customServings}
+                      onChange={(e) => setCustomServings(e.target.value)}
                       className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm font-mono tabular-nums"
                     />
                   </div>
@@ -1380,6 +1416,17 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                         className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
                       />
                     </div>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] text-[#527062]">
+                    <span className="font-semibold text-[#476355]">
+                      Macros per 1 serving ({customServingNote || '1 serving'})
+                    </span>
+                    {Number(customServings) > 0 && Math.abs(Number(customServings) - 1) > 0.001 && (
+                      <span className="font-mono font-semibold text-[#15803D]">
+                        Consuming ×{Number(customServings)} servings
+                      </span>
+                    )}
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
