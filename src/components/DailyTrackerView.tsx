@@ -332,13 +332,14 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       };
     }
     const mult = Math.max(0.01, Number(customServings) || 1);
-    const tc = Math.max(0, Number(customTotalCarbs) || 0) * mult;
-    const fb = Math.max(0, Math.min(tc, (Number(customFiber) || 0) * mult));
+    const tc = roundMacro(Math.max(0, Number(customTotalCarbs) || 0) * mult);
+    const rawFb = roundMacro(Math.max(0, Number(customFiber) || 0) * mult);
+    const fb = roundMacro(Math.max(0, Math.min(tc, rawFb)));
     return {
-      netCarbs: roundMacro(tc - fb),
-      protein: roundMacro((Number(customProtein) || 0) * mult),
-      fat: roundMacro((Number(customFat) || 0) * mult),
-      calories: roundMacro((Number(customCals) || 0) * mult),
+      netCarbs: roundMacro(Math.max(0, tc - fb)),
+      protein: roundMacro(Math.max(0, Number(customProtein) || 0) * mult),
+      fat: roundMacro(Math.max(0, Number(customFat) || 0) * mult),
+      calories: roundMacro(Math.max(0, Number(customCals) || 0) * mult),
     };
   }, [
     logMode,
@@ -542,14 +543,19 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
           });
         }
 
+        const totalCarbsScaled = roundMacro(carbs * servingsCount);
+        const fiberScaled = roundMacro(
+          Math.max(0, Math.min(totalCarbsScaled, roundMacro(fiber * servingsCount)))
+        );
+
         await onLogMeal({
           entryName: cleanName,
           servings: servingsCount,
           calories: roundMacro(cals * servingsCount),
           protein: roundMacro(prot * servingsCount),
           fat: roundMacro(fat * servingsCount),
-          totalCarbs: roundMacro(carbs * servingsCount),
-          fiber: roundMacro(fiber * servingsCount),
+          totalCarbs: totalCarbsScaled,
+          fiber: fiberScaled,
           mealSlot,
           logDate: selectedDate,
           notes,
@@ -721,34 +727,41 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   };
 
   const openEditLogModal = (entry: DailyLogEntry) => {
+    const origServings = entry.servings > 0 ? entry.servings : 1;
+    const toPerServing = (total: number) =>
+      String(Math.round((total / origServings) * 1000) / 1000);
     setEditingEntry(entry);
     setEditEntryName(entry.entryName);
-    setEditEntryServings(String(entry.servings ?? 1));
-    setEditEntryCals(String(entry.calories));
-    setEditEntryProtein(String(entry.protein));
-    setEditEntryFat(String(entry.fat));
-    setEditEntryTotalCarbs(String(entry.totalCarbs));
-    setEditEntryFiber(String(entry.fiber));
+    setEditEntryServings(String(origServings));
+    setEditEntryCals(toPerServing(entry.calories));
+    setEditEntryProtein(toPerServing(entry.protein));
+    setEditEntryFat(toPerServing(entry.fat));
+    setEditEntryTotalCarbs(toPerServing(entry.totalCarbs));
+    setEditEntryFiber(toPerServing(entry.fiber));
     setEditEntryNotes(entry.notes || '');
     setEditError(null);
   };
 
-  const handleScaleEditMacrosByServings = () => {
-    if (!editingEntry) return;
-    const nextServings = Number(editEntryServings);
-    const origServings = Number(editingEntry.servings) || 1;
-    if (!Number.isFinite(nextServings) || nextServings <= 0 || origServings <= 0) {
-      setEditError('Enter a valid servings value greater than 0 to scale macros.');
-      return;
-    }
-    const factor = nextServings / origServings;
-    setEditEntryCals(String(roundMacro(editingEntry.calories * factor)));
-    setEditEntryProtein(String(roundMacro(editingEntry.protein * factor)));
-    setEditEntryFat(String(roundMacro(editingEntry.fat * factor)));
-    setEditEntryTotalCarbs(String(roundMacro(editingEntry.totalCarbs * factor)));
-    setEditEntryFiber(String(roundMacro(editingEntry.fiber * factor)));
-    setEditError(null);
-  };
+  const editTotalPreview = useMemo(() => {
+    const parsedServings = Number(editEntryServings);
+    const mult =
+      Number.isFinite(parsedServings) && parsedServings > 0 ? parsedServings : 0;
+    const calories = roundMacro(Math.max(0, Number(editEntryCals) || 0) * mult);
+    const protein = roundMacro(Math.max(0, Number(editEntryProtein) || 0) * mult);
+    const fat = roundMacro(Math.max(0, Number(editEntryFat) || 0) * mult);
+    const totalCarbs = roundMacro(Math.max(0, Number(editEntryTotalCarbs) || 0) * mult);
+    const rawFiber = roundMacro(Math.max(0, Number(editEntryFiber) || 0) * mult);
+    const fiber = roundMacro(Math.max(0, Math.min(totalCarbs, rawFiber)));
+    const netCarbs = roundMacro(Math.max(0, totalCarbs - fiber));
+    return { calories, protein, fat, totalCarbs, fiber, netCarbs, mult };
+  }, [
+    editEntryServings,
+    editEntryCals,
+    editEntryProtein,
+    editEntryFat,
+    editEntryTotalCarbs,
+    editEntryFiber,
+  ]);
 
   const handleConfirmEditLog = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -766,20 +779,32 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       return;
     }
 
-    const calories = Number(editEntryCals);
-    const protein = Number(editEntryProtein);
-    const fat = Number(editEntryFat);
-    const totalCarbs = Number(editEntryTotalCarbs);
-    const fiber = Number(editEntryFiber);
+    const calsPerServing = Number(editEntryCals);
+    const proteinPerServing = Number(editEntryProtein);
+    const fatPerServing = Number(editEntryFat);
+    const carbsPerServing = Number(editEntryTotalCarbs);
+    const fiberPerServing = Number(editEntryFiber);
 
     if (
-      [calories, protein, fat, totalCarbs, fiber].some(
-        (n) => !Number.isFinite(n) || n < 0
-      )
+      [
+        calsPerServing,
+        proteinPerServing,
+        fatPerServing,
+        carbsPerServing,
+        fiberPerServing,
+      ].some((n) => !Number.isFinite(n) || n < 0)
     ) {
       setEditError('Macro values must be 0 or greater.');
       return;
     }
+
+    const calories = roundMacro(calsPerServing * parsedServings);
+    const protein = roundMacro(proteinPerServing * parsedServings);
+    const fat = roundMacro(fatPerServing * parsedServings);
+    const totalCarbs = roundMacro(carbsPerServing * parsedServings);
+    const fiber = roundMacro(
+      Math.max(0, Math.min(totalCarbs, roundMacro(fiberPerServing * parsedServings)))
+    );
 
     setEditError(null);
     setEditSubmitting(true);
@@ -2094,7 +2119,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-[#476355] mb-1">
-                    Servings
+                    Number of Servings
                   </label>
                   <input
                     type="number"
@@ -2108,27 +2133,21 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 </div>
               </div>
 
-              {Number(editEntryServings) > 0 &&
-                editingEntry.servings > 0 &&
-                Math.abs(Number(editEntryServings) - editingEntry.servings) > 0.001 && (
-                  <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D7]">
-                    <span className="text-xs text-[#476355]">
-                      Changed servings from {editingEntry.servings} to {editEntryServings}.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={handleScaleEditMacrosByServings}
-                      className="min-h-[34px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold whitespace-nowrap cursor-pointer"
-                    >
-                      Scale Macros
-                    </button>
-                  </div>
+              <div className="flex items-center justify-between text-[11px] text-[#527062]">
+                <span className="font-semibold text-[#476355]">
+                  Macros per 1 serving
+                </span>
+                {editTotalPreview.mult > 0 && (
+                  <span className="font-mono font-semibold text-[#15803D]">
+                    Total for ×{editTotalPreview.mult} servings below
+                  </span>
                 )}
+              </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-semibold text-[#476355] mb-1">
-                    Calories
+                    Calories / srv
                   </label>
                   <input
                     type="number"
@@ -2142,7 +2161,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-[#476355] mb-1">
-                    Protein (g)
+                    Protein (g / srv)
                   </label>
                   <input
                     type="number"
@@ -2156,7 +2175,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-[#476355] mb-1">
-                    Fat (g)
+                    Fat (g / srv)
                   </label>
                   <input
                     type="number"
@@ -2170,7 +2189,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-[#476355] mb-1">
-                    Total Carbs (g)
+                    Total Carbs (g / srv)
                   </label>
                   <input
                     type="number"
@@ -2184,7 +2203,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-[#476355] mb-1">
-                    Fiber (g)
+                    Fiber (g / srv)
                   </label>
                   <input
                     type="number"
@@ -2212,23 +2231,15 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 />
               </div>
 
-              {(() => {
-                const tc = Math.max(0, Number(editEntryTotalCarbs) || 0);
-                const fb = Math.max(0, Math.min(tc, Number(editEntryFiber) || 0));
-                const nc = roundMacro(tc - fb);
-                return (
-                  <div className="p-3.5 rounded-xl bg-[#EDF5EF] flex items-center justify-between text-xs font-mono tabular-nums">
-                    <span className="font-semibold text-[#15803D]">
-                      {nc}g net carbs
-                    </span>
-                    <span className="text-[#476355]">
-                      {roundMacro(Math.max(0, Number(editEntryProtein) || 0))}g P ·{' '}
-                      {roundMacro(Math.max(0, Number(editEntryFat) || 0))}g F ·{' '}
-                      {roundMacro(Math.max(0, Number(editEntryCals) || 0))} kcal
-                    </span>
-                  </div>
-                );
-              })()}
+              <div className="p-3.5 rounded-xl bg-[#EDF5EF] flex items-center justify-between text-xs font-mono tabular-nums">
+                <span className="font-semibold text-[#15803D]">
+                  {editTotalPreview.netCarbs}g net carbs total
+                </span>
+                <span className="text-[#476355]">
+                  {editTotalPreview.protein}g P · {editTotalPreview.fat}g F ·{' '}
+                  {editTotalPreview.calories} kcal
+                </span>
+              </div>
 
               {editError && (
                 <p role="alert" className="text-xs font-medium text-[#DC2626]">{editError}</p>
