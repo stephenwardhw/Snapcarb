@@ -1,8 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Camera,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Edit3,
   Globe,
@@ -11,11 +13,13 @@ import {
   Plus,
   RefreshCw,
   ScanBarcode,
+  Search,
   Shield,
   Sparkles,
   Trash2,
   UserCheck,
   UserX,
+  X,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { IngredientFormModal } from './IngredientFormModal.tsx';
@@ -64,6 +68,97 @@ interface AdminViewProps {
     imageBase64: string,
     mimeType: string
   ) => Promise<NutritionLabelResult>;
+}
+
+const PAGE_SIZE_OPTIONS = [
+  { value: '25', label: '25' },
+  { value: '50', label: '50' },
+  { value: '100', label: '100' },
+  { value: '250', label: '250' },
+  { value: '1000', label: '1000' },
+  { value: 'all', label: 'All' },
+] as const;
+
+type PageSizeOption = (typeof PAGE_SIZE_OPTIONS)[number]['value'];
+
+function PaginationControls({
+  totalItems,
+  page,
+  pageSize,
+  onPageChange,
+  onPageSizeChange,
+  label,
+}: {
+  totalItems: number;
+  page: number;
+  pageSize: PageSizeOption;
+  onPageChange: (nextPage: number) => void;
+  onPageSizeChange: (nextSize: PageSizeOption) => void;
+  label: string;
+}) {
+  const numericSize = pageSize === 'all' ? Math.max(1, totalItems) : Number(pageSize);
+  const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(totalItems / numericSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const start = totalItems === 0 ? 0 : (safePage - 1) * numericSize + 1;
+  const end =
+    totalItems === 0
+      ? 0
+      : pageSize === 'all'
+        ? totalItems
+        : Math.min(totalItems, safePage * numericSize);
+
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EDF5EF] text-xs text-[#527062]">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="font-mono tabular-nums">
+          {totalItems === 0 ? '0 results' : `Showing ${start}–${end} of ${totalItems}`}
+        </span>
+        <label className="inline-flex items-center gap-1.5">
+          <span>Show</span>
+          <select
+            aria-label={`${label} per page`}
+            value={pageSize}
+            onChange={(e) => onPageSizeChange(e.target.value as PageSizeOption)}
+            className="min-h-[34px] px-2 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs font-semibold text-[#132A20] cursor-pointer"
+          >
+            {PAGE_SIZE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      {totalPages > 1 && (
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={safePage <= 1}
+            onClick={() => onPageChange(safePage - 1)}
+            aria-label={`Previous ${label} page`}
+            className="min-h-[34px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white hover:bg-[#F6FAF7] text-[#132A20] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            <span>Prev</span>
+          </button>
+          <span className="font-mono tabular-nums font-semibold text-[#132A20]">
+            {safePage} / {totalPages}
+          </span>
+          <button
+            type="button"
+            disabled={safePage >= totalPages}
+            onClick={() => onPageChange(safePage + 1)}
+            aria-label={`Next ${label} page`}
+            className="min-h-[34px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white hover:bg-[#F6FAF7] text-[#132A20] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+          >
+            <span>Next</span>
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export const AdminView: React.FC<AdminViewProps> = ({
@@ -134,6 +229,69 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [ingModalOpen, setIngModalOpen] = useState(false);
   const [ingModalMode, setIngModalMode] = useState<'barcode' | 'label' | null>(null);
   const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
+
+  // Search & pagination for Content tab (meals and ingredients)
+  const [mealSearch, setMealSearch] = useState('');
+  const [mealPageSize, setMealPageSize] = useState<PageSizeOption>('25');
+  const [mealPage, setMealPage] = useState(1);
+
+  const [ingSearch, setIngSearch] = useState('');
+  const [ingPageSize, setIngPageSize] = useState<PageSizeOption>('25');
+  const [ingPage, setIngPage] = useState(1);
+
+  const filteredMeals = useMemo(() => {
+    const q = mealSearch.trim().toLowerCase();
+    if (!q) return mealsList;
+    return mealsList.filter(
+      (m) =>
+        m.name.toLowerCase().includes(q) ||
+        m.category.toLowerCase().includes(q) ||
+        m.authorName.toLowerCase().includes(q) ||
+        m.authorEmail.toLowerCase().includes(q) ||
+        m.shareCode.toLowerCase().includes(q)
+    );
+  }, [mealsList, mealSearch]);
+
+  const mealTotalPages =
+    mealPageSize === 'all'
+      ? 1
+      : Math.max(1, Math.ceil(filteredMeals.length / Number(mealPageSize)));
+  const safeMealPage = Math.min(mealPage, mealTotalPages);
+
+  const paginatedMeals = useMemo(() => {
+    if (mealPageSize === 'all') return filteredMeals;
+    const size = Number(mealPageSize);
+    const start = (safeMealPage - 1) * size;
+    return filteredMeals.slice(start, start + size);
+  }, [filteredMeals, mealPageSize, safeMealPage]);
+
+  const filteredIngredients = useMemo(() => {
+    const q = ingSearch.trim().toLowerCase();
+    if (!q) return ingredientsList;
+    return ingredientsList.filter((ing) => {
+      const scope = ing.isGlobal ? 'global' : 'shared';
+      return (
+        ing.name.toLowerCase().includes(q) ||
+        ing.category.toLowerCase().includes(q) ||
+        (ing.authorName ?? '').toLowerCase().includes(q) ||
+        (ing.barcode ?? '').includes(q) ||
+        scope.includes(q)
+      );
+    });
+  }, [ingredientsList, ingSearch]);
+
+  const ingTotalPages =
+    ingPageSize === 'all'
+      ? 1
+      : Math.max(1, Math.ceil(filteredIngredients.length / Number(ingPageSize)));
+  const safeIngPage = Math.min(ingPage, ingTotalPages);
+
+  const paginatedIngredients = useMemo(() => {
+    if (ingPageSize === 'all') return filteredIngredients;
+    const size = Number(ingPageSize);
+    const start = (safeIngPage - 1) * size;
+    return filteredIngredients.slice(start, start + size);
+  }, [filteredIngredients, ingPageSize, safeIngPage]);
 
   const loadAdminData = useCallback(async () => {
     setLoading(true);
@@ -678,61 +836,115 @@ export const AdminView: React.FC<AdminViewProps> = ({
       {!loading && tab === 'content' && (
         <div className="space-y-6">
           {/* Meal Moderation */}
-          <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5">
-            <h3 className="font-display text-lg font-bold text-[#132A20] mb-3">
-              User &amp; Community Meals ({mealsList.length})
-            </h3>
-            <div className="divide-y divide-[#EDF5EF]">
-              {mealsList.map((m) => (
-                <div key={m.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <p className="text-sm font-semibold text-[#132A20]">{m.name}</p>
-                    <p className="text-xs text-[#527062] font-mono tabular-nums">
-                      {m.category} · by {m.authorName} ({m.authorEmail}) · {m.totalNetCarbs}g net · Code {m.shareCode}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => moderateMeal(m.id, { isFeatured: !m.isFeatured })}
-                      className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
-                        m.isFeatured
-                          ? 'bg-[#EDF5EF] border-[#15803D] text-[#15803D]'
-                          : 'border-[#D4E2D7] text-[#476355]'
-                      }`}
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>{m.isFeatured ? 'Featured' : 'Feature'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => moderateMeal(m.id, { isShared: !m.isShared })}
-                      className="min-h-[36px] px-3 rounded-lg border border-[#D4E2D7] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      {m.isShared ? (
-                        <>
-                          <Globe className="w-3.5 h-3.5 text-[#15803D]" />
-                          <span>Unshare</span>
-                        </>
-                      ) : (
-                        <>
-                          <Lock className="w-3.5 h-3.5 text-[#527062]" />
-                          <span>Private</span>
-                        </>
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => deleteMeal(m.id)}
-                      className="min-h-[36px] min-w-[36px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
-                      aria-label={`Delete ${m.name}`}
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+          <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <h3 className="font-display text-lg font-bold text-[#132A20]">
+                User &amp; Community Meals (
+                {mealSearch.trim()
+                  ? `${filteredMeals.length} of ${mealsList.length}`
+                  : mealsList.length}
+                )
+              </h3>
+              <div className="relative w-full sm:w-72">
+                <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={mealSearch}
+                  onChange={(e) => {
+                    setMealSearch(e.target.value);
+                    setMealPage(1);
+                  }}
+                  placeholder="Search name, author, code..."
+                  aria-label="Search meals"
+                  className="w-full min-h-[38px] pl-9 pr-8 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] focus:bg-white text-xs text-[#132A20] focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                />
+                {mealSearch && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMealSearch('');
+                      setMealPage(1);
+                    }}
+                    aria-label="Clear meal search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#6B8779] hover:text-[#132A20] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
             </div>
+
+            {paginatedMeals.length === 0 ? (
+              <p className="py-6 text-center text-sm text-[#527062]">
+                {mealSearch.trim()
+                  ? `No meals match "${mealSearch.trim()}".`
+                  : 'No meals found.'}
+              </p>
+            ) : (
+              <div className="divide-y divide-[#EDF5EF]">
+                {paginatedMeals.map((m) => (
+                  <div key={m.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-semibold text-[#132A20]">{m.name}</p>
+                      <p className="text-xs text-[#527062] font-mono tabular-nums">
+                        {m.category} · by {m.authorName} ({m.authorEmail}) · {m.totalNetCarbs}g net · Code {m.shareCode}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => moderateMeal(m.id, { isFeatured: !m.isFeatured })}
+                        className={`min-h-[36px] px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                          m.isFeatured
+                            ? 'bg-[#EDF5EF] border-[#15803D] text-[#15803D]'
+                            : 'border-[#D4E2D7] text-[#476355]'
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>{m.isFeatured ? 'Featured' : 'Feature'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => moderateMeal(m.id, { isShared: !m.isShared })}
+                        className="min-h-[36px] px-3 rounded-lg border border-[#D4E2D7] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {m.isShared ? (
+                          <>
+                            <Globe className="w-3.5 h-3.5 text-[#15803D]" />
+                            <span>Unshare</span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock className="w-3.5 h-3.5 text-[#527062]" />
+                            <span>Private</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteMeal(m.id)}
+                        className="min-h-[36px] min-w-[36px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                        aria-label={`Delete ${m.name}`}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <PaginationControls
+              totalItems={filteredMeals.length}
+              page={safeMealPage}
+              pageSize={mealPageSize}
+              onPageChange={setMealPage}
+              onPageSizeChange={(size) => {
+                setMealPageSize(size);
+                setMealPage(1);
+              }}
+              label="meals"
+            />
           </div>
 
           {/* Global & Shared Ingredients Catalog */}
@@ -740,7 +952,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-lg font-bold text-[#132A20]">
-                  Ingredient Catalog ({ingredientsList.length})
+                  Ingredient Catalog (
+                  {ingSearch.trim()
+                    ? `${filteredIngredients.length} of ${ingredientsList.length}`
+                    : ingredientsList.length}
+                  )
                 </h3>
                 <p className="text-xs text-[#527062]">
                   Creators and Admins can add, edit, or scan barcodes and nutrition labels for any catalog item.
@@ -786,42 +1002,91 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </div>
             </div>
 
-            <div className="max-h-80 overflow-y-auto divide-y divide-[#EDF5EF]">
-              {ingredientsList.map((ing) => (
-                <div key={ing.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
-                  <div className="min-w-0">
-                    <span className="font-semibold text-[#132A20]">{ing.name}</span>
-                    <span className="text-[#527062] ml-2 font-mono tabular-nums">
-                      {ing.category} · {ing.isGlobal ? 'Global' : `Shared (${ing.authorName || 'Member'})`} · {ing.caloriesPer100g} kcal/100g
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingIng(ing);
-                        setIngModalMode(null);
-                        setIngModalOpen(true);
-                      }}
-                      className="min-h-[34px] min-w-[34px] rounded-lg border border-[#E2EBE4] flex items-center justify-center text-[#476355] hover:bg-[#F6FAF7] cursor-pointer"
-                      aria-label={`Edit ${ing.name}`}
-                      title="Edit ingredient"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => deleteIngredient(ing.id)}
-                      className="min-h-[34px] min-w-[34px] rounded-lg border border-[#E2EBE4] flex items-center justify-center text-[#6B8779] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
-                      aria-label={`Delete ${ing.name}`}
-                      title="Delete ingredient"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
+            <div className="relative w-full sm:w-80">
+              <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={ingSearch}
+                onChange={(e) => {
+                  setIngSearch(e.target.value);
+                  setIngPage(1);
+                }}
+                placeholder="Search name, category, barcode, author..."
+                aria-label="Search ingredients"
+                className="w-full min-h-[38px] pl-9 pr-8 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] focus:bg-white text-xs text-[#132A20] focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+              />
+              {ingSearch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIngSearch('');
+                    setIngPage(1);
+                  }}
+                  aria-label="Clear ingredient search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#6B8779] hover:text-[#132A20] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
+
+            {paginatedIngredients.length === 0 ? (
+              <p className="py-6 text-center text-sm text-[#527062]">
+                {ingSearch.trim()
+                  ? `No ingredients match "${ingSearch.trim()}".`
+                  : 'No ingredients found.'}
+              </p>
+            ) : (
+              <div className="divide-y divide-[#EDF5EF]">
+                {paginatedIngredients.map((ing) => (
+                  <div key={ing.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[#132A20]">{ing.name}</span>
+                      <span className="text-[#527062] ml-2 font-mono tabular-nums">
+                        {ing.category} · {ing.isGlobal ? 'Global' : `Shared (${ing.authorName || 'Member'})`} · {ing.caloriesPer100g} kcal/100g
+                        {ing.barcode ? ` · UPC ${ing.barcode}` : ''}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingIng(ing);
+                          setIngModalMode(null);
+                          setIngModalOpen(true);
+                        }}
+                        className="min-h-[34px] min-w-[34px] rounded-lg border border-[#E2EBE4] flex items-center justify-center text-[#476355] hover:bg-[#F6FAF7] cursor-pointer"
+                        aria-label={`Edit ${ing.name}`}
+                        title="Edit ingredient"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteIngredient(ing.id)}
+                        className="min-h-[34px] min-w-[34px] rounded-lg border border-[#E2EBE4] flex items-center justify-center text-[#6B8779] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                        aria-label={`Delete ${ing.name}`}
+                        title="Delete ingredient"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <PaginationControls
+              totalItems={filteredIngredients.length}
+              page={safeIngPage}
+              pageSize={ingPageSize}
+              onPageChange={setIngPage}
+              onPageSizeChange={(size) => {
+                setIngPageSize(size);
+                setIngPage(1);
+              }}
+              label="ingredients"
+            />
           </div>
         </div>
       )}
