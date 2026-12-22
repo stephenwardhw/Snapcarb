@@ -216,6 +216,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   const [mealSearch, setMealSearch] = useState('');
   const [selectedMealId, setSelectedMealId] = useState<number>(0);
   const [servings, setServings] = useState<string>('1');
+  const [ingredientSearch, setIngredientSearch] = useState('');
   const [selectedIngId, setSelectedIngId] = useState<number>(0);
   const [ingQty, setIngQty] = useState<string>('100');
   const [ingUnit, setIngUnit] = useState<string>('g');
@@ -308,9 +309,20 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     );
   }, [allAvailableMeals, mealSearch]);
 
+  const filteredIngredients = useMemo(() => {
+    const q = ingredientSearch.trim().toLowerCase();
+    if (!q) return ingredients;
+    return ingredients.filter(
+      (i) =>
+        i.name.toLowerCase().includes(q) ||
+        i.category.toLowerCase().includes(q)
+    );
+  }, [ingredients, ingredientSearch]);
+
   const activeMeal =
     filteredMeals.find((m) => m.id === selectedMealId) ?? filteredMeals[0];
-  const activeIng = ingredients.find((i) => i.id === selectedIngId) ?? ingredients[0];
+  const activeIng =
+    filteredIngredients.find((i) => i.id === selectedIngId) ?? filteredIngredients[0];
 
   const previewMacros = useMemo(() => {
     if (logMode === 'meal' && activeMeal) {
@@ -322,7 +334,10 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
         calories: roundMacro(activeMeal.totalCalories * ratio),
       };
     }
-    if (logMode === 'ingredient' && activeIng) {
+    if (logMode === 'ingredient') {
+      if (!activeIng) {
+        return { netCarbs: 0, protein: 0, fat: 0, calories: 0 };
+      }
       const m = computeIngredientMacros(activeIng, Number(ingQty) || 0, ingUnit);
       return {
         netCarbs: m.netCarbs,
@@ -386,6 +401,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     setMealSlot(slot);
     setLogMode(mode);
     setMealSearch('');
+    setIngredientSearch('');
     if (!selectedMealId && allAvailableMeals.length > 0) {
       setSelectedMealId(allAvailableMeals[0].id);
     }
@@ -1315,27 +1331,62 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 <div className="space-y-3">
                   <div>
                     <label className="block text-xs font-semibold text-[#476355] mb-1">
-                      Ingredient
+                      Search Ingredients
                     </label>
-                    <select
-                      value={activeIng?.id ?? ''}
-                      onChange={(e) => {
-                        const id = Number(e.target.value);
-                        setSelectedIngId(id);
-                        const found = ingredients.find((i) => i.id === id);
-                        if (found) {
-                          setIngUnit(found.defaultUnit || 'g');
-                          setIngQty(found.defaultUnit === 'g' ? '100' : '1');
-                        }
-                      }}
-                      className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
-                    >
-                      {ingredients.map((i) => (
-                        <option key={i.id} value={i.id}>
-                          {i.name} ({i.category})
-                        </option>
-                      ))}
-                    </select>
+                    <div className="relative">
+                      <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        placeholder="Filter by ingredient name or category..."
+                        value={ingredientSearch}
+                        onChange={(e) => setIngredientSearch(e.target.value)}
+                        className="w-full min-h-[42px] pl-9 pr-9 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                      />
+                      {ingredientSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setIngredientSearch('')}
+                          aria-label="Clear ingredient search"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center text-[#6B8779] hover:text-[#132A20] hover:bg-[#F6FAF7] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      Ingredient ({filteredIngredients.length} matching)
+                    </label>
+                    {ingredients.length === 0 ? (
+                      <p className="text-xs text-[#527062] p-3 rounded-xl bg-[#F6FAF7]">
+                        No ingredients available yet. Add a custom ingredient in My Meals or use Quick Entry.
+                      </p>
+                    ) : filteredIngredients.length === 0 ? (
+                      <p className="text-xs text-[#527062] p-3 rounded-xl bg-[#F6FAF7]">
+                        No ingredients match &ldquo;{ingredientSearch}&rdquo;.
+                      </p>
+                    ) : (
+                      <select
+                        value={activeIng?.id ?? ''}
+                        onChange={(e) => {
+                          const id = Number(e.target.value);
+                          setSelectedIngId(id);
+                          const found = ingredients.find((i) => i.id === id);
+                          if (found) {
+                            setIngUnit(found.defaultUnit || 'g');
+                            setIngQty(found.defaultUnit === 'g' ? '100' : '1');
+                          }
+                        }}
+                        className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
+                      >
+                        {filteredIngredients.map((i) => (
+                          <option key={i.id} value={i.id}>
+                            {i.name} ({i.category})
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
