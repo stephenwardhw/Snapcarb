@@ -889,6 +889,7 @@ export default function App() {
               onLookupIngredient={handleLookupIngredient}
               onParseNutritionLabel={handleParseNutritionLabel}
               onLookupBarcode={handleLookupBarcode}
+              userRole={userProfile.role}
             />
           )}
 
@@ -902,10 +903,12 @@ export default function App() {
               onToggleShare={handleToggleShare}
               onLogMealToday={handleQuickLogMeal}
               onSaveIngredient={handleSaveIngredient}
+              onDeleteIngredient={handleDeleteIngredient}
               onToggleFavoriteIngredient={handleToggleFavoriteIngredient}
               onLookupIngredient={handleLookupIngredient}
               onLookupBarcode={handleLookupBarcode}
               onParseNutritionLabel={handleParseNutritionLabel}
+              userRole={userProfile.role}
             />
           )}
 
@@ -919,9 +922,11 @@ export default function App() {
               onToggleFavoriteIngredient={handleToggleFavoriteIngredient}
               onLogSharedIngredient={handleQuickLogIngredient}
               onSaveIngredient={handleSaveIngredient}
+              onDeleteIngredient={handleDeleteIngredient}
               onLookupIngredient={handleLookupIngredient}
               onLookupBarcode={handleLookupBarcode}
               onParseNutritionLabel={handleParseNutritionLabel}
+              userRole={userProfile.role}
             />
           )}
 
@@ -957,6 +962,10 @@ export default function App() {
             <AdminView
               currentUserId={userProfile.id}
               onRefreshGlobalData={loadWorkspace}
+              onSaveIngredient={handleSaveIngredient}
+              onLookupIngredient={handleLookupIngredient}
+              onLookupBarcode={handleLookupBarcode}
+              onParseNutritionLabel={handleParseNutritionLabel}
             />
           )}
         </main>

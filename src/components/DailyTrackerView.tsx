@@ -89,6 +89,7 @@ interface DailyTrackerViewProps {
     mimeType: string
   ) => Promise<NutritionLabelResult>;
   onLookupBarcode: (code: string) => Promise<IngredientLookupResult>;
+  userRole?: string;
 }
 
 const SLOTS = ['Breakfast', 'Lunch', 'Dinner', 'Snack'] as const;
@@ -133,6 +134,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   onLookupIngredient,
   onParseNutritionLabel,
   onLookupBarcode,
+  userRole = 'user',
 }) => {
   const [modalOpen, setModalOpen] = useState(false);
   const [logMode, setLogMode] = useState<'meal' | 'ingredient' | 'custom'>('meal');
@@ -1672,7 +1674,14 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                           </p>
                           <p className="text-xs font-mono text-[#527062] tabular-nums truncate">
                             {srv.netCarbs}g net · {srv.protein}g P · {srv.fat}g F · {srv.calories} kcal
-                            <span className="font-sans"> · {item.category} · by {item.authorName || 'SnapCarb'}</span>
+                            <span className="font-sans">
+                              {' '}· {item.category} ·{' '}
+                              {item.isGlobal
+                                ? 'Global'
+                                : item.isOwner
+                                  ? 'Yours'
+                                  : `by ${item.authorName || 'Member'}`}
+                            </span>
                           </p>
                         </div>
                       </div>
@@ -2034,6 +2043,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
           setIngFormMode(null);
         }}
         editingIngredient={editingIng}
+        canMarkGlobal={userRole === 'admin' || userRole === 'creator'}
         defaultFavorite={ingFormDefaultFav}
         initialMode={ingFormMode}
         onSave={handleSaveFromModal}

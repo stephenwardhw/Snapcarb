@@ -1,13 +1,16 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Camera,
   Check,
   Copy,
+  Edit3,
   Globe,
   KeyRound,
   Lock,
   Plus,
   RefreshCw,
+  ScanBarcode,
   Shield,
   Sparkles,
   Trash2,
@@ -15,11 +18,15 @@ import {
   UserX,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
+import { IngredientFormModal } from './IngredientFormModal.tsx';
 import type {
   AppPolicy,
   AuditLogRow,
   Ingredient,
+  IngredientLookupResult,
+  IngredientPayload,
   NetworkPolicy,
+  NutritionLabelResult,
 } from '../types.ts';
 
 interface AdminUserRow {
@@ -50,11 +57,22 @@ interface AdminMealRow {
 interface AdminViewProps {
   currentUserId: number;
   onRefreshGlobalData: () => Promise<void>;
+  onSaveIngredient: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
+  onLookupIngredient: (query: string) => Promise<IngredientLookupResult>;
+  onLookupBarcode: (code: string) => Promise<IngredientLookupResult>;
+  onParseNutritionLabel: (
+    imageBase64: string,
+    mimeType: string
+  ) => Promise<NutritionLabelResult>;
 }
 
 export const AdminView: React.FC<AdminViewProps> = ({
   currentUserId,
   onRefreshGlobalData,
+  onSaveIngredient,
+  onLookupIngredient,
+  onLookupBarcode,
+  onParseNutritionLabel,
 }) => {
   const [tab, setTab] = useState<'users' | 'content' | 'settings' | 'logs'>('users');
   const [loading, setLoading] = useState(true);
@@ -100,7 +118,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserName, setNewUserName] = useState('');
   const [newUserPassword, setNewUserPassword] = useState('');
-  const [newUserRole, setNewUserRole] = useState<'user' | 'admin'>('user');
+  const [newUserRole, setNewUserRole] = useState<'user' | 'creator' | 'admin'>('user');
   const [resetUserId, setResetUserId] = useState<number | null>(null);
   const [resetPasswordVal, setResetPasswordVal] = useState('');
   const [generatingCodeForId, setGeneratingCodeForId] = useState<number | null>(null);
@@ -112,15 +130,10 @@ export const AdminView: React.FC<AdminViewProps> = ({
   } | null>(null);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // New global ingredient form
-  const [ingName, setIngName] = useState('');
-  const [ingCat, setIngCat] = useState('Protein');
-  const [ingUnit, setIngUnit] = useState('g');
-  const [ingCals, setIngCals] = useState('180');
-  const [ingProt, setIngProt] = useState('22');
-  const [ingFat, setIngFat] = useState('10');
-  const [ingCarbs, setIngCarbs] = useState('1');
-  const [ingFiber, setIngFiber] = useState('0');
+  // Unified Ingredient modal (barcode scan, nutrition label scan, add/edit any ingredient)
+  const [ingModalOpen, setIngModalOpen] = useState(false);
+  const [ingModalMode, setIngModalMode] = useState<'barcode' | 'label' | null>(null);
+  const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
 
   const loadAdminData = useCallback(async () => {
     setLoading(true);
@@ -173,7 +186,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   const updateUser = async (
     id: number,
-    patch: { role?: 'user' | 'admin'; isActive?: boolean }
+    patch: { role?: 'user' | 'creator' | 'admin'; isActive?: boolean }
   ) => {
     setError(null);
     const res = await authFetch(`/api/admin/users/${id}`, {
@@ -276,28 +289,14 @@ export const AdminView: React.FC<AdminViewProps> = ({
     }
   };
 
-  const addGlobalIngredient = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!ingName.trim()) return;
-    const res = await authFetch('/api/admin/ingredients', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: ingName.trim(),
-        category: ingCat,
-        defaultUnit: ingUnit,
-        gramsPerUnit: ingUnit === 'g' ? 1 : 28.35,
-        caloriesPer100g: Number(ingCals) || 0,
-        proteinPer100g: Number(ingProt) || 0,
-        fatPer100g: Number(ingFat) || 0,
-        totalCarbsPer100g: Number(ingCarbs) || 0,
-        fiberPer100g: Number(ingFiber) || 0,
-      }),
-    });
-    if (res.ok) {
-      setIngName('');
-      showNotice('Global ingredient added.');
-      await Promise.all([loadAdminData(), onRefreshGlobalData()]);
-    }
+  const handleSaveIngredientFromAdmin = async (
+    payload: IngredientPayload,
+    editId?: number
+  ): Promise<Ingredient> => {
+    const saved = await onSaveIngredient(payload, editId);
+    showNotice(editId ? 'Ingredient updated.' : 'Ingredient added to catalog.');
+    await Promise.all([loadAdminData(), onRefreshGlobalData()]);
+    return saved;
   };
 
   const deleteIngredient = async (id: number) => {
@@ -483,10 +482,13 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </label>
               <select
                 value={newUserRole}
-                onChange={(e) => setNewUserRole(e.target.value as 'user' | 'admin')}
+                onChange={(e) =>
+                  setNewUserRole(e.target.value as 'user' | 'creator' | 'admin')
+                }
                 className="w-full min-h-[40px] px-3 rounded-lg border border-[#D4E2D7] bg-white text-xs"
               >
                 <option value="user">Regular User</option>
+                <option value="creator">Creator (all ingredients)</option>
                 <option value="admin">Admin</option>
               </select>
             </div>
@@ -561,7 +563,11 @@ export const AdminView: React.FC<AdminViewProps> = ({
                           <div className="text-xs text-[#527062]">{u.email}</div>
                         </td>
                         <td className="py-3 px-4 text-xs font-semibold">
-                          {u.role === 'admin' ? 'Admin' : 'Regular User'}
+                          {u.role === 'admin'
+                            ? 'Admin'
+                            : u.role === 'creator'
+                              ? 'Creator'
+                              : 'Regular User'}
                         </td>
                         <td className="py-3 px-4 text-xs">
                           <span className={u.isActive ? 'text-[#15803D] font-semibold' : 'text-[#DC2626] font-semibold'}>
@@ -621,15 +627,24 @@ export const AdminView: React.FC<AdminViewProps> = ({
                               >
                                 Reset PW
                               </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  updateUser(u.id, { role: u.role === 'admin' ? 'user' : 'admin' })
+                              <select
+                                aria-label={`Role for ${u.displayName}`}
+                                value={
+                                  u.role === 'admin' || u.role === 'creator'
+                                    ? u.role
+                                    : 'user'
                                 }
-                                className="min-h-[36px] px-3 rounded-lg border border-[#D4E2D7] text-xs font-semibold text-[#132A20] hover:bg-[#F6FAF7] cursor-pointer"
+                                onChange={(e) =>
+                                  updateUser(u.id, {
+                                    role: e.target.value as 'user' | 'creator' | 'admin',
+                                  })
+                                }
+                                className="min-h-[36px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white text-xs font-semibold text-[#132A20] cursor-pointer"
                               >
-                                {u.role === 'admin' ? 'Make User' : 'Make Admin'}
-                              </button>
+                                <option value="user">User</option>
+                                <option value="creator">Creator</option>
+                                <option value="admin">Admin</option>
+                              </select>
                               <button
                                 type="button"
                                 onClick={() => updateUser(u.id, { isActive: !u.isActive })}
@@ -720,62 +735,90 @@ export const AdminView: React.FC<AdminViewProps> = ({
             </div>
           </div>
 
-          {/* Global Ingredients Catalog */}
+          {/* Global & Shared Ingredients Catalog */}
           <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5 space-y-4">
-            <h3 className="font-display text-lg font-bold text-[#132A20]">
-              Verified Ingredient Catalog ({ingredientsList.length})
-            </h3>
-            <form onSubmit={addGlobalIngredient} className="grid grid-cols-2 sm:grid-cols-8 gap-2 items-end">
-              <div className="col-span-2">
-                <label className="block text-[11px] font-semibold text-[#476355] mb-1">Ingredient Name</label>
-                <input type="text" required value={ingName} onChange={(e) => setIngName(e.target.value)} placeholder="e.g. Pecans" className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] text-xs" />
-              </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <label className="block text-[11px] font-semibold text-[#476355] mb-1">Category</label>
-                <input type="text" value={ingCat} onChange={(e) => setIngCat(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] text-xs" />
+                <h3 className="font-display text-lg font-bold text-[#132A20]">
+                  Ingredient Catalog ({ingredientsList.length})
+                </h3>
+                <p className="text-xs text-[#527062]">
+                  Creators and Admins can add, edit, or scan barcodes and nutrition labels for any catalog item.
+                </p>
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[#476355] mb-1">kcal/100g</label>
-                <input type="number" step="0.1" value={ingCals} onChange={(e) => setIngCals(e.target.value)} className="w-full min-h-[40px] px-2 rounded-lg border border-[#D4E2D7] font-mono text-xs" />
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingIng(null);
+                    setIngModalMode('barcode');
+                    setIngModalOpen(true);
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl border border-[#A7D7B8] bg-[#F6FAF7] hover:bg-[#EDF5EF] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ScanBarcode className="w-3.5 h-3.5" />
+                  <span>Scan Barcode</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingIng(null);
+                    setIngModalMode('label');
+                    setIngModalOpen(true);
+                  }}
+                  className="min-h-[38px] px-3 rounded-xl border border-[#A7D7B8] bg-[#F6FAF7] hover:bg-[#EDF5EF] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Read Label</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingIng(null);
+                    setIngModalMode(null);
+                    setIngModalOpen(true);
+                  }}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Ingredient</span>
+                </button>
               </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[#476355] mb-1">Prot</label>
-                <input type="number" step="0.1" value={ingProt} onChange={(e) => setIngProt(e.target.value)} className="w-full min-h-[40px] px-2 rounded-lg border border-[#D4E2D7] font-mono text-xs" />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fat</label>
-                <input type="number" step="0.1" value={ingFat} onChange={(e) => setIngFat(e.target.value)} className="w-full min-h-[40px] px-2 rounded-lg border border-[#D4E2D7] font-mono text-xs" />
-              </div>
-              <div>
-                <label className="block text-[11px] font-semibold text-[#476355] mb-1">Carbs / Fiber</label>
-                <div className="flex gap-1">
-                  <input type="number" step="0.1" value={ingCarbs} onChange={(e) => setIngCarbs(e.target.value)} className="w-1/2 min-h-[40px] px-1.5 rounded-lg border border-[#D4E2D7] font-mono text-xs" title="Total carbs per 100g" />
-                  <input type="number" step="0.1" value={ingFiber} onChange={(e) => setIngFiber(e.target.value)} className="w-1/2 min-h-[40px] px-1.5 rounded-lg border border-[#D4E2D7] font-mono text-xs" title="Fiber per 100g" />
-                </div>
-              </div>
-              <button type="submit" className="min-h-[40px] px-3 rounded-lg bg-[#15803D] text-white text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer">
-                <Plus className="w-3.5 h-3.5" />
-                <span>Add</span>
-              </button>
-            </form>
+            </div>
 
-            <div className="max-h-72 overflow-y-auto divide-y divide-[#EDF5EF]">
+            <div className="max-h-80 overflow-y-auto divide-y divide-[#EDF5EF]">
               {ingredientsList.map((ing) => (
-                <div key={ing.id} className="py-2 flex items-center justify-between gap-2 text-xs">
-                  <div>
+                <div key={ing.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
                     <span className="font-semibold text-[#132A20]">{ing.name}</span>
                     <span className="text-[#527062] ml-2 font-mono tabular-nums">
-                      {ing.category} · {ing.isGlobal ? 'Global' : 'Custom'} · {ing.caloriesPer100g} kcal/100g
+                      {ing.category} · {ing.isGlobal ? 'Global' : `Shared (${ing.authorName || 'Member'})`} · {ing.caloriesPer100g} kcal/100g
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => deleteIngredient(ing.id)}
-                    className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center text-[#6B8779] hover:text-[#DC2626] cursor-pointer"
-                    aria-label={`Delete ${ing.name}`}
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingIng(ing);
+                        setIngModalMode(null);
+                        setIngModalOpen(true);
+                      }}
+                      className="min-h-[34px] min-w-[34px] rounded-lg border border-[#E2EBE4] flex items-center justify-center text-[#476355] hover:bg-[#F6FAF7] cursor-pointer"
+                      aria-label={`Edit ${ing.name}`}
+                      title="Edit ingredient"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteIngredient(ing.id)}
+                      className="min-h-[34px] min-w-[34px] rounded-lg border border-[#E2EBE4] flex items-center justify-center text-[#6B8779] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                      aria-label={`Delete ${ing.name}`}
+                      title="Delete ingredient"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1002,6 +1045,24 @@ export const AdminView: React.FC<AdminViewProps> = ({
           )}
         </div>
       )}
+
+      <IngredientFormModal
+        open={ingModalOpen}
+        onClose={() => {
+          setIngModalOpen(false);
+          setEditingIng(null);
+          setIngModalMode(null);
+        }}
+        editingIngredient={editingIng}
+        canMarkGlobal={true}
+        defaultGlobal={!editingIng}
+        showFavoriteToggle={false}
+        initialMode={ingModalMode}
+        onSave={handleSaveIngredientFromAdmin}
+        onLookupIngredient={onLookupIngredient}
+        onLookupBarcode={onLookupBarcode}
+        onParseNutritionLabel={onParseNutritionLabel}
+      />
     </div>
   );
 };

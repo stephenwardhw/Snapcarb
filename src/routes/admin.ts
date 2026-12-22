@@ -33,6 +33,9 @@ import {
   hashResetCode,
   revokeAllUserSessions,
 } from '../lib/localAuth.ts';
+import { normalizeIngredientInput } from './api.ts';
+
+const ALLOWED_ROLES = new Set(['user', 'creator', 'admin']);
 
 export const adminRouter = Router();
 
@@ -137,8 +140,8 @@ adminRouter.patch('/users/:id', async (req: AuthRequest, res) => {
     }
 
     const nextRole =
-      req.body?.role === 'admin' || req.body?.role === 'user'
-        ? String(req.body.role)
+      typeof req.body?.role === 'string' && ALLOWED_ROLES.has(req.body.role)
+        ? req.body.role
         : existing.role;
     const nextIsActive =
       typeof req.body?.isActive === 'boolean' ? req.body.isActive : existing.isActive;
@@ -175,7 +178,10 @@ adminRouter.post('/users', async (req: AuthRequest, res) => {
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const displayName = String(req.body?.displayName ?? '').trim().slice(0, 60);
     const password = String(req.body?.password ?? '');
-    const role = req.body?.role === 'admin' ? 'admin' : 'user';
+    const role =
+      typeof req.body?.role === 'string' && ALLOWED_ROLES.has(req.body.role)
+        ? req.body.role
+        : 'user';
 
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       res.status(400).json({ error: 'Valid email is required.' });
@@ -353,11 +359,38 @@ adminRouter.get('/content', async (_req: AuthRequest, res) => {
       .orderBy(desc(meals.isShared), desc(meals.createdAt));
 
     const allIngredients = await db
-      .select()
+      .select({
+        id: ingredients.id,
+        createdByUserId: ingredients.createdByUserId,
+        authorName: users.displayName,
+        name: ingredients.name,
+        category: ingredients.category,
+        defaultUnit: ingredients.defaultUnit,
+        gramsPerUnit: ingredients.gramsPerUnit,
+        servingLabel: ingredients.servingLabel,
+        barcode: ingredients.barcode,
+        caloriesPer100g: ingredients.caloriesPer100g,
+        proteinPer100g: ingredients.proteinPer100g,
+        fatPer100g: ingredients.fatPer100g,
+        totalCarbsPer100g: ingredients.totalCarbsPer100g,
+        fiberPer100g: ingredients.fiberPer100g,
+        isGlobal: ingredients.isGlobal,
+        isShared: ingredients.isShared,
+        createdAt: ingredients.createdAt,
+        updatedAt: ingredients.updatedAt,
+      })
       .from(ingredients)
+      .leftJoin(users, eq(ingredients.createdByUserId, users.id))
       .orderBy(desc(ingredients.isGlobal), ingredients.name);
 
-    res.json({ meals: sharedMeals, ingredients: allIngredients });
+    res.json({
+      meals: sharedMeals,
+      ingredients: allIngredients.map((row) => ({
+        ...row,
+        authorName: row.authorName || (row.isGlobal ? 'SnapCarb' : 'Member'),
+        isOwner: true,
+      })),
+    });
   } catch (error) {
     console.error('Admin content load failed:', error);
     res.status(500).json({ error: 'Unable to load content.' });
@@ -432,26 +465,16 @@ adminRouter.delete('/meals/:id', async (req: AuthRequest, res) => {
 adminRouter.post('/ingredients', async (req: AuthRequest, res) => {
   try {
     const actor = req.dbUser!;
-    const name = String(req.body?.name ?? '').trim().slice(0, 80);
-    if (!name) {
-      res.status(400).json({ error: 'Ingredient name is required.' });
-      return;
-    }
+    const parsed = normalizeIngredientInput(req.body ?? {});
 
     const [created] = await db
       .insert(ingredients)
       .values({
         createdByUserId: null,
-        name,
-        category: String(req.body?.category ?? 'Protein').trim(),
-        defaultUnit: String(req.body?.defaultUnit ?? 'g').trim(),
-        gramsPerUnit: Math.max(0.1, Number(req.body?.gramsPerUnit) || 1),
-        caloriesPer100g: Math.max(0, Number(req.body?.caloriesPer100g) || 0),
-        proteinPer100g: Math.max(0, Number(req.body?.proteinPer100g) || 0),
-        fatPer100g: Math.max(0, Number(req.body?.fatPer100g) || 0),
-        totalCarbsPer100g: Math.max(0, Number(req.body?.totalCarbsPer100g) || 0),
-        fiberPer100g: Math.max(0, Number(req.body?.fiberPer100g) || 0),
+        ...parsed,
         isGlobal: true,
+        isShared: true,
+        updatedAt: new Date(),
       })
       .returning();
 
@@ -463,8 +486,19 @@ adminRouter.post('/ingredients', async (req: AuthRequest, res) => {
       message: `Admin added global ingredient "${created.name}"`,
     });
 
-    res.status(201).json({ ingredient: created });
+    res.status(201).json({
+      ingredient: {
+        ...created,
+        authorName: 'SnapCarb',
+        isOwner: true,
+      },
+    });
   } catch (error) {
+    const msg = error instanceof Error ? error.message : 'Unable to create global ingredient.';
+    if (error instanceof Error && /required|barcode/i.test(msg)) {
+      res.status(400).json({ error: msg });
+      return;
+    }
     console.error('Admin ingredient create failed:', error);
     res.status(500).json({ error: 'Unable to create global ingredient.' });
   }

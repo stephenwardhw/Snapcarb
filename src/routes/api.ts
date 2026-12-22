@@ -276,7 +276,11 @@ apiRouter.put('/goals', async (req: AuthRequest, res) => {
 
 const ALLOWED_INGREDIENT_UNITS = new Set(['g', 'oz', 'tbsp', 'tsp', 'cup', 'piece', 'serving']);
 
-function normalizeIngredientInput(rawBody: Record<string, unknown>) {
+export function canManageAllIngredients(role: string): boolean {
+  return role === 'admin' || role === 'creator';
+}
+
+export function normalizeIngredientInput(rawBody: Record<string, unknown>) {
   const name = String(rawBody?.name ?? '').trim().slice(0, 90);
   if (!name) {
     throw new Error('Ingredient name is required.');
@@ -442,8 +446,8 @@ apiRouter.get('/ingredients', async (req: AuthRequest, res) => {
         authorName: row.authorName || (row.isGlobal ? 'SnapCarb' : 'Member'),
         isFavorite: favSet.has(row.id),
         isOwner:
-          row.createdByUserId === dbUser.id ||
-          dbUser.role === 'admin',
+          canManageAllIngredients(dbUser.role) ||
+          (!row.isGlobal && row.createdByUserId === dbUser.id),
       }))
       .filter((row) => (!favoritesOnly ? true : row.isFavorite));
 
@@ -553,15 +557,17 @@ apiRouter.post('/ingredients', async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
     const parsed = normalizeIngredientInput(req.body ?? {});
-    const isShared = req.body?.isShared === false ? false : true;
+    const canCreateGlobal = canManageAllIngredients(dbUser.role);
+    const isGlobal = canCreateGlobal && Boolean(req.body?.isGlobal);
+    const isShared = isGlobal ? true : req.body?.isShared === false ? false : true;
     const markFavorite = Boolean(req.body?.isFavorite);
 
     const [created] = await db
       .insert(ingredients)
       .values({
-        createdByUserId: dbUser.id,
+        createdByUserId: isGlobal ? null : dbUser.id,
         ...parsed,
-        isGlobal: false,
+        isGlobal,
         isShared,
         updatedAt: new Date(),
       })
@@ -585,11 +591,15 @@ apiRouter.post('/ingredients', async (req: AuthRequest, res) => {
       }
     }
 
-    logPm2('INFO', 'MEAL', `Shared ingredient created by ${dbUser.email}: ${parsed.name}`);
+    logPm2(
+      'INFO',
+      'MEAL',
+      `${isGlobal ? 'Global' : 'Shared'} ingredient created by ${dbUser.email} (${dbUser.role}): ${parsed.name}`
+    );
     res.status(201).json({
       ingredient: {
         ...created,
-        authorName: dbUser.displayName,
+        authorName: isGlobal ? 'SnapCarb' : dbUser.displayName,
         isFavorite,
         isOwner: true,
       },
@@ -625,22 +635,33 @@ apiRouter.put('/ingredients/:id', async (req: AuthRequest, res) => {
       return;
     }
 
+    const canManageAll = canManageAllIngredients(dbUser.role);
     const canEdit =
-      dbUser.role === 'admin' ||
+      canManageAll ||
       (!existing.isGlobal && existing.createdByUserId === dbUser.id);
     if (!canEdit) {
-      res.status(403).json({ error: 'Only the creator or an admin can edit this ingredient.' });
+      res.status(403).json({
+        error: 'Only the item creator, a Creator, or an Admin can edit this ingredient.',
+      });
       return;
     }
 
     const parsed = normalizeIngredientInput(req.body ?? {});
-    const nextShared =
-      typeof req.body?.isShared === 'boolean' ? req.body.isShared : existing.isShared;
+    const nextIsGlobal =
+      canManageAll && typeof req.body?.isGlobal === 'boolean'
+        ? req.body.isGlobal
+        : existing.isGlobal;
+    const nextShared = nextIsGlobal
+      ? true
+      : typeof req.body?.isShared === 'boolean'
+        ? req.body.isShared
+        : existing.isShared;
 
     const [updated] = await db
       .update(ingredients)
       .set({
         ...parsed,
+        isGlobal: nextIsGlobal,
         isShared: nextShared,
         updatedAt: new Date(),
       })
@@ -668,7 +689,7 @@ apiRouter.put('/ingredients/:id', async (req: AuthRequest, res) => {
       }
     }
 
-    let authorName = existing.isGlobal ? 'SnapCarb' : dbUser.displayName;
+    let authorName = updated.isGlobal ? 'SnapCarb' : dbUser.displayName;
     if (updated.createdByUserId && updated.createdByUserId !== dbUser.id) {
       const [author] = await db
         .select({ displayName: users.displayName })
@@ -789,10 +810,12 @@ apiRouter.delete('/ingredients/:id', async (req: AuthRequest, res) => {
     }
 
     const canDelete =
-      dbUser.role === 'admin' ||
+      canManageAllIngredients(dbUser.role) ||
       (!existing.isGlobal && existing.createdByUserId === dbUser.id);
     if (!canDelete) {
-      res.status(403).json({ error: 'Only the creator or an admin can delete this ingredient.' });
+      res.status(403).json({
+        error: 'Only the item creator, a Creator, or an Admin can delete this ingredient.',
+      });
       return;
     }
 

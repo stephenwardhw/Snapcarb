@@ -3,7 +3,7 @@ export interface UserProfile {
   uid: string;
   email: string;
   displayName: string;
-  role: 'user' | 'admin' | string;
+  role: 'user' | 'creator' | 'admin' | string;
   isActive: boolean;
 }
 
@@ -69,6 +69,7 @@ export interface IngredientPayload {
   fiber?: number;
   isFavorite?: boolean;
   isShared?: boolean;
+  isGlobal?: boolean;
 }
 
 export interface IngredientLookupResult {

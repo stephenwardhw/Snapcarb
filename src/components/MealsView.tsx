@@ -41,6 +41,7 @@ interface MealsViewProps {
   onToggleShare: (id: number, isShared: boolean) => Promise<void>;
   onLogMealToday: (meal: Meal) => Promise<void>;
   onSaveIngredient: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
+  onDeleteIngredient: (id: number) => Promise<void>;
   onToggleFavoriteIngredient: (id: number, isFavorite: boolean) => Promise<void>;
   onLookupIngredient: (query: string) => Promise<IngredientLookupResult>;
   onLookupBarcode: (code: string) => Promise<IngredientLookupResult>;
@@ -48,6 +49,7 @@ interface MealsViewProps {
     imageBase64: string,
     mimeType: string
   ) => Promise<NutritionLabelResult>;
+  userRole?: string;
 }
 
 interface DraftItem {
@@ -67,10 +69,12 @@ export const MealsView: React.FC<MealsViewProps> = ({
   onToggleShare,
   onLogMealToday,
   onSaveIngredient,
+  onDeleteIngredient,
   onToggleFavoriteIngredient,
   onLookupIngredient,
   onLookupBarcode,
   onParseNutritionLabel,
+  userRole = 'user',
 }) => {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | undefined>(undefined);
@@ -90,6 +94,9 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [ingModalOpen, setIngModalOpen] = useState(false);
   const [ingModalMode, setIngModalMode] = useState<'barcode' | 'label' | null>(null);
   const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
+  const [pantryError, setPantryError] = useState<string | null>(null);
+  const [deletingIngId, setDeletingIngId] = useState<number | null>(null);
+  const canManageAll = userRole === 'admin' || userRole === 'creator';
 
   const favCount = useMemo(
     () => ingredients.filter((i) => i.isFavorite).length,
@@ -542,6 +549,15 @@ export const MealsView: React.FC<MealsViewProps> = ({
               </button>
             </div>
 
+            {pantryError && (
+              <div
+                role="alert"
+                className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 text-xs font-medium text-[#B91C1C]"
+              >
+                {pantryError}
+              </div>
+            )}
+
             <div className="max-h-[420px] overflow-y-auto divide-y divide-[#EDF5EF] pr-1">
               {filteredIngredients.length === 0 ? (
                 <p className="py-6 text-center text-xs text-[#527062]">
@@ -584,20 +600,70 @@ export const MealsView: React.FC<MealsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => addIngredientToDraft(ing)}
-                        className="min-w-0 flex-1 text-left flex items-center justify-between gap-2 cursor-pointer"
+                        className="min-w-0 flex-1 text-left cursor-pointer"
                       >
-                        <div className="min-w-0">
-                          <p className="text-sm font-semibold text-[#132A20] truncate">
-                            {ing.name}
-                          </p>
-                          <p className="text-xs text-[#527062] font-mono tabular-nums truncate">
-                            {ing.category} · {net100}g net / 100g · {Math.round(ing.caloriesPer100g)} kcal
-                          </p>
-                        </div>
-                        <span className="min-h-[34px] min-w-[34px] rounded-lg bg-[#EDF5EF] text-[#15803D] flex items-center justify-center shrink-0">
-                          <Plus className="w-4 h-4" />
-                        </span>
+                        <p className="text-sm font-semibold text-[#132A20] truncate">
+                          {ing.name}
+                        </p>
+                        <p className="text-xs text-[#527062] font-mono tabular-nums truncate">
+                          {ing.category} · {net100}g net / 100g · {Math.round(ing.caloriesPer100g)} kcal
+                          <span className="font-sans text-[#6B8779]">
+                            {' '}· {ing.isGlobal ? 'Global' : ing.isOwner ? 'Yours' : `by ${ing.authorName || 'Member'}`}
+                          </span>
+                        </p>
                       </button>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        {ing.isOwner && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPantryError(null);
+                                setEditingIng(ing);
+                                setIngModalMode(null);
+                                setIngModalOpen(true);
+                              }}
+                              aria-label={`Edit ${ing.name}`}
+                              title="Edit ingredient (supports barcode & label scan)"
+                              className="min-h-[34px] min-w-[34px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:bg-white cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingIngId === ing.id}
+                              onClick={async () => {
+                                setPantryError(null);
+                                setDeletingIngId(ing.id);
+                                try {
+                                  await onDeleteIngredient(ing.id);
+                                  setItems((prev) => prev.filter((p) => p.ingredient.id !== ing.id));
+                                } catch (err) {
+                                  setPantryError(
+                                    err instanceof Error ? err.message : 'Unable to delete ingredient.'
+                                  );
+                                } finally {
+                                  setDeletingIngId(null);
+                                }
+                              }}
+                              aria-label={`Delete ${ing.name}`}
+                              title="Delete ingredient"
+                              className="min-h-[34px] min-w-[34px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#6B8779] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer disabled:opacity-50"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => addIngredientToDraft(ing)}
+                          aria-label={`Add ${ing.name} to meal`}
+                          className="min-h-[34px] min-w-[34px] rounded-lg bg-[#EDF5EF] text-[#15803D] flex items-center justify-center cursor-pointer hover:bg-[#DCFCE7]"
+                        >
+                          <Plus className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
                   );
                 })
@@ -614,6 +680,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
             setIngModalMode(null);
           }}
           editingIngredient={editingIng}
+          canMarkGlobal={canManageAll}
           initialMode={ingModalMode}
           onSave={handleSaveAndUseIngredient}
           onLookupIngredient={onLookupIngredient}

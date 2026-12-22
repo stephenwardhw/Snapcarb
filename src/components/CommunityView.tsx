@@ -3,11 +3,13 @@ import {
   Camera,
   ChefHat,
   CopyPlus,
+  Edit3,
   Plus,
   ScanBarcode,
   Search,
   Sparkles,
   Star,
+  Trash2,
   UtensilsCrossed,
 } from 'lucide-react';
 import { IngredientFormModal } from './IngredientFormModal.tsx';
@@ -33,12 +35,14 @@ interface CommunityViewProps {
   onToggleFavoriteIngredient: (id: number, isFavorite: boolean) => Promise<void>;
   onLogSharedIngredient: (item: Ingredient) => Promise<void>;
   onSaveIngredient: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
+  onDeleteIngredient: (id: number) => Promise<void>;
   onLookupIngredient: (query: string) => Promise<IngredientLookupResult>;
   onLookupBarcode: (code: string) => Promise<IngredientLookupResult>;
   onParseNutritionLabel: (
     imageBase64: string,
     mimeType: string
   ) => Promise<NutritionLabelResult>;
+  userRole?: string;
 }
 
 const FILTERS = ['All', 'Breakfast', 'Lunch', 'Dinner', 'Snack', 'Dessert'] as const;
@@ -52,9 +56,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   onToggleFavoriteIngredient,
   onLogSharedIngredient,
   onSaveIngredient,
+  onDeleteIngredient,
   onLookupIngredient,
   onLookupBarcode,
   onParseNutritionLabel,
+  userRole = 'user',
 }) => {
   const [communityTab, setCommunityTab] = useState<'meals' | 'ingredients'>('meals');
   const [filter, setFilter] = useState<string>('All');
@@ -69,6 +75,10 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
 
   const [ingFormOpen, setIngFormOpen] = useState(false);
   const [ingFormMode, setIngFormMode] = useState<'barcode' | 'label' | null>(null);
+  const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
+  const [ingError, setIngError] = useState<string | null>(null);
+  const [deletingIngId, setDeletingIngId] = useState<number | null>(null);
+  const canManageAll = userRole === 'admin' || userRole === 'creator';
 
   const favoritesCount = useMemo(
     () => sharedIngredients.filter((i) => i.isFavorite).length,
@@ -419,6 +429,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setEditingIng(null);
                   setIngFormMode('barcode');
                   setIngFormOpen(true);
                 }}
@@ -430,6 +441,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setEditingIng(null);
                   setIngFormMode('label');
                   setIngFormOpen(true);
                 }}
@@ -441,6 +453,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  setEditingIng(null);
                   setIngFormMode(null);
                   setIngFormOpen(true);
                 }}
@@ -451,6 +464,15 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
               </button>
             </div>
           </div>
+
+          {ingError && (
+            <div
+              role="alert"
+              className="rounded-xl bg-[#FEF2F2] border border-[#FECACA] px-4 py-2.5 text-xs font-medium text-[#B91C1C]"
+            >
+              {ingError}
+            </div>
+          )}
 
           {visibleIngredients.length === 0 ? (
             <div className="bg-white rounded-2xl border border-[#E2EBE4] p-10 text-center">
@@ -483,7 +505,12 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                             {item.name}
                           </h3>
                           <p className="text-xs text-[#527062] mt-0.5">
-                            {item.category} · {srvLabel} · by {item.authorName || 'SnapCarb'}
+                            {item.category} · {srvLabel} ·{' '}
+                            {item.isGlobal
+                              ? 'Global'
+                              : item.isOwner
+                                ? 'Created by you'
+                                : `by ${item.authorName || 'Member'}`}
                           </p>
                         </div>
                         <button
@@ -523,7 +550,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 pt-2 border-t border-[#EDF5EF]">
+                    <div className="flex items-center gap-1.5 pt-2 border-t border-[#EDF5EF]">
                       <button
                         type="button"
                         onClick={() => onLogSharedIngredient(item)}
@@ -531,18 +558,49 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                       >
                         Log 1 Serving
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleFav(item)}
-                        className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
-                          item.isFavorite
-                            ? 'bg-[#FEF9C3] border-[#FDE047] text-[#854D0E]'
-                            : 'bg-[#F6FAF7] border-[#D4E2D7] text-[#132A20]'
-                        }`}
-                      >
-                        <Star className={`w-3.5 h-3.5 ${item.isFavorite ? 'fill-[#CA8A04] text-[#CA8A04]' : ''}`} />
-                        <span>{item.isFavorite ? 'Favorited' : 'Favorite'}</span>
-                      </button>
+                      {item.isOwner && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIngError(null);
+                              setEditingIng(item);
+                              setIngFormMode(null);
+                              setIngFormOpen(true);
+                            }}
+                            aria-label={`Edit ${item.name}`}
+                            title="Edit ingredient"
+                            className="min-h-[40px] min-w-[40px] rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] hover:bg-[#EDF5EF] text-[#476355] flex items-center justify-center cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingIngId === item.id}
+                            onClick={async () => {
+                              setIngError(null);
+                              setDeletingIngId(item.id);
+                              try {
+                                await onDeleteIngredient(item.id);
+                                setNotice(`Deleted "${item.name}".`);
+                              } catch (err) {
+                                setIngError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Unable to delete ingredient.'
+                                );
+                              } finally {
+                                setDeletingIngId(null);
+                              }
+                            }}
+                            aria-label={`Delete ${item.name}`}
+                            title="Delete ingredient"
+                            className="min-h-[40px] min-w-[40px] rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] hover:bg-[#FEF2F2] text-[#6B8779] hover:text-[#DC2626] flex items-center justify-center cursor-pointer disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
                     </div>
                   </article>
                 );
@@ -554,8 +612,14 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
 
       <IngredientFormModal
         open={ingFormOpen}
-        onClose={() => setIngFormOpen(false)}
-        defaultFavorite={true}
+        onClose={() => {
+          setIngFormOpen(false);
+          setEditingIng(null);
+          setIngFormMode(null);
+        }}
+        editingIngredient={editingIng}
+        canMarkGlobal={canManageAll}
+        defaultFavorite={!editingIng}
         initialMode={ingFormMode}
         onSave={onSaveIngredient}
         onLookupIngredient={onLookupIngredient}
