@@ -7,6 +7,7 @@ import {
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -65,14 +66,33 @@ export const ingredients = pgTable('ingredients', {
   category: text('category').notNull().default('Protein'),
   defaultUnit: text('default_unit').notNull().default('g'),
   gramsPerUnit: doublePrecision('grams_per_unit').notNull().default(1),
+  servingLabel: text('serving_label').notNull().default('100 g'),
+  barcode: text('barcode'),
   caloriesPer100g: doublePrecision('calories_per_100g').notNull(),
   proteinPer100g: doublePrecision('protein_per_100g').notNull(),
   fatPer100g: doublePrecision('fat_per_100g').notNull(),
   totalCarbsPer100g: doublePrecision('total_carbs_per_100g').notNull(),
   fiberPer100g: doublePrecision('fiber_per_100g').notNull().default(0),
   isGlobal: boolean('is_global').notNull().default(false),
+  isShared: boolean('is_shared').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
 });
+
+export const userIngredientFavorites = pgTable(
+  'user_ingredient_favorites',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    ingredientId: integer('ingredient_id')
+      .references(() => ingredients.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdAt: timestamp('created_at').defaultNow(),
+  },
+  (t) => [uniqueIndex('user_ing_fav_unique_idx').on(t.userId, t.ingredientId)]
+);
 
 export const meals = pgTable('meals', {
   id: serial('id').primaryKey(),

@@ -33,11 +33,11 @@ import type {
   DailyLogEntry,
   Ingredient,
   IngredientLookupResult,
+  IngredientPayload,
   MacroGoals,
   MacroTotals,
   Meal,
   NutritionLabelResult,
-  QuickItem,
   UserProfile,
   WeightLogEntry,
 } from './types.ts';
@@ -82,8 +82,6 @@ export default function App() {
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [meals, setMeals] = useState<Meal[]>([]);
   const [sharedMeals, setSharedMeals] = useState<Meal[]>([]);
-  const [quickItems, setQuickItems] = useState<QuickItem[]>([]);
-  const [sharedQuickItems, setSharedQuickItems] = useState<QuickItem[]>([]);
   const [weightLogs, setWeightLogs] = useState<WeightLogEntry[]>([]);
   const [dailyEntries, setDailyEntries] = useState<DailyLogEntry[]>([]);
   const [dailyTotals, setDailyTotals] = useState<MacroTotals>({
@@ -161,20 +159,16 @@ export default function App() {
     setAllowCommunitySharing(meData.appPolicy?.allowCommunitySharing !== false);
     setAnnouncement(meData.appPolicy?.announcement || '');
 
-    const [ingRes, mealsRes, sharedRes, quickRes, sharedQuickRes, weightRes] = await Promise.all([
+    const [ingRes, mealsRes, sharedRes, weightRes] = await Promise.all([
       authFetch('/api/ingredients'),
       authFetch('/api/meals'),
       authFetch('/api/meals/shared'),
-      authFetch('/api/quick-items'),
-      authFetch('/api/quick-items/shared'),
       authFetch('/api/weight-logs'),
     ]);
 
     if (ingRes.ok) setIngredients((await ingRes.json()).ingredients ?? []);
     if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
     if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
-    if (quickRes.ok) setQuickItems((await quickRes.json()).quickItems ?? []);
-    if (sharedQuickRes.ok) setSharedQuickItems((await sharedQuickRes.json()).quickItems ?? []);
     if (weightRes.ok) setWeightLogs((await weightRes.json()).weightLogs ?? []);
 
     await Promise.all([
@@ -476,17 +470,7 @@ export default function App() {
     }
   };
 
-  const handleCreateIngredient = async (payload: {
-    name: string;
-    category: string;
-    defaultUnit: string;
-    gramsPerUnit: number;
-    caloriesPer100g: number;
-    proteinPer100g: number;
-    fatPer100g: number;
-    totalCarbsPer100g: number;
-    fiberPer100g: number;
-  }): Promise<Ingredient> => {
+  const handleCreateIngredient = async (payload: IngredientPayload): Promise<Ingredient> => {
     const res = await authFetch('/api/ingredients', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -494,8 +478,65 @@ export default function App() {
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || 'Failed to add ingredient.');
     const created: Ingredient = body.ingredient;
-    setIngredients((prev) => [...prev, created]);
+    setIngredients((prev) =>
+      [...prev, created].sort((a, b) => a.name.localeCompare(b.name))
+    );
     return created;
+  };
+
+  const handleUpdateIngredient = async (
+    id: number,
+    payload: IngredientPayload
+  ): Promise<Ingredient> => {
+    const res = await authFetch(`/api/ingredients/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json();
+    if (!res.ok) throw new Error(body.error || 'Failed to update ingredient.');
+    const updated: Ingredient = body.ingredient;
+    setIngredients((prev) =>
+      prev
+        .map((item) => (item.id === id ? updated : item))
+        .sort((a, b) => a.name.localeCompare(b.name))
+    );
+    return updated;
+  };
+
+  const handleSaveIngredient = async (
+    payload: IngredientPayload,
+    editId?: number
+  ): Promise<Ingredient> => {
+    return editId ? handleUpdateIngredient(editId, payload) : handleCreateIngredient(payload);
+  };
+
+  const handleToggleFavoriteIngredient = async (
+    id: number,
+    isFavorite: boolean
+  ): Promise<void> => {
+    setIngredients((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, isFavorite } : item))
+    );
+    const res = await authFetch(`/api/ingredients/${id}/favorite`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isFavorite }),
+    });
+    if (!res.ok) {
+      setIngredients((prev) =>
+        prev.map((item) => (item.id === id ? { ...item, isFavorite: !isFavorite } : item))
+      );
+      const body = await res.json().catch(() => ({}));
+      throw new Error(body.error || 'Could not update favorite status.');
+    }
+  };
+
+  const handleDeleteIngredient = async (id: number): Promise<void> => {
+    const res = await authFetch(`/api/ingredients/${id}`, { method: 'DELETE' });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || 'Unable to delete ingredient.');
+    }
+    setIngredients((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleLookupIngredient = async (
@@ -523,111 +564,26 @@ export default function App() {
     return body.result as IngredientLookupResult;
   };
 
-  const refreshQuickItems = async () => {
-    const [quickRes, sharedQuickRes] = await Promise.all([
-      authFetch('/api/quick-items'),
-      authFetch('/api/quick-items/shared'),
-    ]);
-    if (quickRes.ok) setQuickItems((await quickRes.json()).quickItems ?? []);
-    if (sharedQuickRes.ok) setSharedQuickItems((await sharedQuickRes.json()).quickItems ?? []);
-  };
-
-  const handleSaveQuickItem = async (payload: {
-    name: string;
-    servingNote: string;
-    calories: number;
-    protein: number;
-    fat: number;
-    totalCarbs: number;
-    fiber: number;
-    isShared?: boolean;
-  }): Promise<QuickItem> => {
-    const res = await authFetch('/api/quick-items', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.error || 'Could not save quick item.');
-    const created: QuickItem = body.quickItem;
-    await refreshQuickItems();
-    return created;
-  };
-
-  const handleUpdateQuickItem = async (
-    id: number,
-    payload: {
-      name: string;
-      servingNote: string;
-      calories: number;
-      protein: number;
-      fat: number;
-      totalCarbs: number;
-      fiber: number;
-      isShared?: boolean;
-    }
-  ): Promise<QuickItem> => {
-    const res = await authFetch(`/api/quick-items/${id}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    });
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.error || 'Could not update quick item.');
-    const updated: QuickItem = body.quickItem;
-    await refreshQuickItems();
-    return updated;
-  };
-
-  const handleToggleShareQuickItem = async (id: number, isShared: boolean) => {
-    const res = await authFetch(`/api/quick-items/${id}/share`, {
-      method: 'PATCH',
-      body: JSON.stringify({ isShared }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || 'Could not update quick item sharing.');
-    await refreshQuickItems();
-  };
-
-  const handleCloneQuickItem = async (id: number) => {
-    const res = await authFetch(`/api/quick-items/${id}/clone`, { method: 'POST' });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || 'Could not clone quick item.');
-    await refreshQuickItems();
-  };
-
-  const handleQuickLogQuickItem = async (item: QuickItem) => {
+  const handleQuickLogIngredient = async (item: Ingredient) => {
+    const unit =
+      item.defaultUnit === 'serving' || item.defaultUnit === 'piece'
+        ? item.defaultUnit
+        : 'serving';
     await handleLogMeal({
-      entryName: item.name,
-      calories: item.calories,
-      protein: item.protein,
-      fat: item.fat,
-      totalCarbs: item.totalCarbs,
-      fiber: item.fiber,
+      ingredientId: item.id,
+      quantity: 1,
+      unit,
       mealSlot: 'Snack',
       logDate: selectedDate,
-      notes: item.servingNote,
     });
     setActiveTab('today');
-  };
-
-  const handleLookupQuickShareCode = async (code: string): Promise<QuickItem | null> => {
-    const res = await authFetch(`/api/quick-items/share-lookup/${encodeURIComponent(code)}`);
-    if (!res.ok) return null;
-    const data = await res.json();
-    return data.quickItem ?? null;
-  };
-
-  const handleDeleteQuickItem = async (id: number) => {
-    const res = await authFetch(`/api/quick-items/${id}`, { method: 'DELETE' });
-    if (res.ok) {
-      await refreshQuickItems();
-    }
   };
 
   const handleParseNutritionLabel = async (
     imageBase64: string,
     mimeType: string
   ): Promise<NutritionLabelResult> => {
-    const res = await authFetch('/api/quick-items/parse-label', {
+    const res = await authFetch('/api/ingredients/parse-label', {
       method: 'POST',
       body: JSON.stringify({ imageBase64, mimeType }),
     });
@@ -922,19 +878,15 @@ export default function App() {
               meals={meals}
               sharedMeals={sharedMeals}
               ingredients={ingredients}
-              quickItems={quickItems}
-              sharedQuickItems={sharedQuickItems}
-              allowCommunitySharing={allowCommunitySharing}
               loading={logsLoading}
               onLogMeal={handleLogMeal}
               onUpdateLog={handleUpdateLog}
               onMoveLog={handleMoveLog}
               onDeleteLog={handleDeleteLog}
-              onSaveQuickItem={handleSaveQuickItem}
-              onUpdateQuickItem={handleUpdateQuickItem}
-              onDeleteQuickItem={handleDeleteQuickItem}
-              onToggleShareQuickItem={handleToggleShareQuickItem}
-              onCloneQuickItem={handleCloneQuickItem}
+              onSaveIngredient={handleSaveIngredient}
+              onDeleteIngredient={handleDeleteIngredient}
+              onToggleFavoriteIngredient={handleToggleFavoriteIngredient}
+              onLookupIngredient={handleLookupIngredient}
               onParseNutritionLabel={handleParseNutritionLabel}
               onLookupBarcode={handleLookupBarcode}
             />
@@ -949,22 +901,27 @@ export default function App() {
               onDeleteMeal={handleDeleteMeal}
               onToggleShare={handleToggleShare}
               onLogMealToday={handleQuickLogMeal}
-              onCreateIngredient={handleCreateIngredient}
+              onSaveIngredient={handleSaveIngredient}
+              onToggleFavoriteIngredient={handleToggleFavoriteIngredient}
               onLookupIngredient={handleLookupIngredient}
               onLookupBarcode={handleLookupBarcode}
+              onParseNutritionLabel={handleParseNutritionLabel}
             />
           )}
 
           {activeTab === 'community' && (
             <CommunityView
               sharedMeals={sharedMeals}
-              sharedQuickItems={sharedQuickItems}
+              sharedIngredients={ingredients}
               onCloneMeal={handleCloneMeal}
               onLogSharedMeal={handleQuickLogMeal}
               onLookupCode={handleLookupShareCode}
-              onCloneQuickItem={handleCloneQuickItem}
-              onLogSharedQuickItem={handleQuickLogQuickItem}
-              onLookupQuickCode={handleLookupQuickShareCode}
+              onToggleFavoriteIngredient={handleToggleFavoriteIngredient}
+              onLogSharedIngredient={handleQuickLogIngredient}
+              onSaveIngredient={handleSaveIngredient}
+              onLookupIngredient={handleLookupIngredient}
+              onLookupBarcode={handleLookupBarcode}
+              onParseNutritionLabel={handleParseNutritionLabel}
             />
           )}
 

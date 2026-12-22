@@ -65,14 +65,33 @@ CREATE TABLE IF NOT EXISTS "ingredients" (
   "category" text DEFAULT 'Protein' NOT NULL,
   "default_unit" text DEFAULT 'g' NOT NULL,
   "grams_per_unit" double precision DEFAULT 1 NOT NULL,
+  "serving_label" text DEFAULT '100 g' NOT NULL,
+  "barcode" text,
   "calories_per_100g" double precision NOT NULL,
   "protein_per_100g" double precision NOT NULL,
   "fat_per_100g" double precision NOT NULL,
   "total_carbs_per_100g" double precision NOT NULL,
   "fiber_per_100g" double precision DEFAULT 0 NOT NULL,
   "is_global" boolean DEFAULT false NOT NULL,
+  "is_shared" boolean DEFAULT true NOT NULL,
+  "created_at" timestamp DEFAULT now(),
+  "updated_at" timestamp DEFAULT now()
+);
+
+ALTER TABLE "ingredients" ADD COLUMN IF NOT EXISTS "serving_label" text DEFAULT '100 g' NOT NULL;
+ALTER TABLE "ingredients" ADD COLUMN IF NOT EXISTS "barcode" text;
+ALTER TABLE "ingredients" ADD COLUMN IF NOT EXISTS "is_shared" boolean DEFAULT true NOT NULL;
+ALTER TABLE "ingredients" ADD COLUMN IF NOT EXISTS "updated_at" timestamp DEFAULT now();
+
+CREATE TABLE IF NOT EXISTS "user_ingredient_favorites" (
+  "id" serial PRIMARY KEY NOT NULL,
+  "user_id" integer NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+  "ingredient_id" integer NOT NULL REFERENCES "ingredients"("id") ON DELETE CASCADE,
   "created_at" timestamp DEFAULT now()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS "user_ing_fav_unique_idx"
+  ON "user_ingredient_favorites" ("user_id", "ingredient_id");
 
 CREATE TABLE IF NOT EXISTS "meals" (
   "id" serial PRIMARY KEY NOT NULL,
@@ -145,6 +164,39 @@ CREATE TABLE IF NOT EXISTS "quick_items" (
 ALTER TABLE "quick_items" ADD COLUMN IF NOT EXISTS "is_shared" boolean DEFAULT false NOT NULL;
 ALTER TABLE "quick_items" ADD COLUMN IF NOT EXISTS "share_code" text;
 ALTER TABLE "quick_items" ADD COLUMN IF NOT EXISTS "clone_count" integer DEFAULT 0 NOT NULL;
+
+-- Idempotent migration: copy legacy quick_items into unified shared ingredients + favorites
+DO $$
+DECLARE
+  qi record;
+  new_ing_id integer;
+BEGIN
+  FOR qi IN SELECT * FROM "quick_items" LOOP
+    SELECT id INTO new_ing_id
+    FROM "ingredients"
+    WHERE lower(name) = lower(qi.name)
+      AND COALESCE(created_by_user_id, -1) = qi.user_id
+    LIMIT 1;
+
+    IF new_ing_id IS NULL THEN
+      INSERT INTO "ingredients" (
+        created_by_user_id, name, category, default_unit, grams_per_unit,
+        serving_label, calories_per_100g, protein_per_100g, fat_per_100g,
+        total_carbs_per_100g, fiber_per_100g, is_global, is_shared
+      ) VALUES (
+        qi.user_id, qi.name, 'Packaged / Quick', 'serving', 100,
+        COALESCE(NULLIF(qi.serving_note, ''), '1 serving'),
+        qi.calories, qi.protein, qi.fat, qi.total_carbs, qi.fiber, false, true
+      )
+      RETURNING id INTO new_ing_id;
+    END IF;
+
+    INSERT INTO "user_ingredient_favorites" (user_id, ingredient_id)
+    VALUES (qi.user_id, new_ing_id)
+    ON CONFLICT (user_id, ingredient_id) DO NOTHING;
+  END LOOP;
+END
+$$;
 
 CREATE TABLE IF NOT EXISTS "weight_logs" (
   "id" serial PRIMARY KEY NOT NULL,

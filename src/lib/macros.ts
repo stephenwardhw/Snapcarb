@@ -100,3 +100,88 @@ export function sumMacros(items: MacroSummary[]): MacroSummary {
     netCarbs: roundMacro(Math.max(0, raw.totalCarbs - raw.fiber)),
   };
 }
+
+function roundPrecise(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+/**
+ * Extracts a serving weight in grams from labels like "1 bar (45 g)",
+ * "2 tbsp (30g)", "240 ml", or "1 oz". Returns null if no weight unit is found.
+ */
+export function parseServingGrams(servingLabel?: string | null): number | null {
+  if (!servingLabel) return null;
+  const text = String(servingLabel);
+  const gramMatch = /(\d+(?:\.\d+)?)\s*(?:g|gr|gram|grams|ml)\b/i.exec(text);
+  if (gramMatch) {
+    const val = Number(gramMatch[1]);
+    if (Number.isFinite(val) && val > 0) return roundMacro(val);
+  }
+  const ozMatch = /(\d+(?:\.\d+)?)\s*(?:fl\s*)?oz\b/i.exec(text);
+  if (ozMatch) {
+    const val = Number(ozMatch[1]);
+    if (Number.isFinite(val) && val > 0) return roundMacro(val * 28.3495);
+  }
+  return null;
+}
+
+export function perServingToPer100g(
+  servingMacros: {
+    calories: number;
+    protein: number;
+    fat: number;
+    totalCarbs: number;
+    fiber: number;
+  },
+  gramsPerServing: number
+) {
+  const weight = gramsPerServing > 0 ? gramsPerServing : 100;
+  const factor = 100 / weight;
+  const caloriesPer100g = roundPrecise(Math.max(0, servingMacros.calories) * factor);
+  const proteinPer100g = roundPrecise(Math.max(0, servingMacros.protein) * factor);
+  const fatPer100g = roundPrecise(Math.max(0, servingMacros.fat) * factor);
+  const totalCarbsPer100g = roundPrecise(Math.max(0, servingMacros.totalCarbs) * factor);
+  const fiberPer100g = roundPrecise(
+    Math.max(0, Math.min(totalCarbsPer100g, Math.max(0, servingMacros.fiber) * factor))
+  );
+  return {
+    gramsPerUnit: roundMacro(weight),
+    caloriesPer100g,
+    proteinPer100g,
+    fatPer100g,
+    totalCarbsPer100g,
+    fiberPer100g,
+  };
+}
+
+export function getIngredientServingMacros(
+  ingredient: IngredientNutrition,
+  servings = 1
+): MacroSummary {
+  const unit =
+    ingredient.defaultUnit === 'serving' || ingredient.defaultUnit === 'piece'
+      ? ingredient.defaultUnit
+      : ingredient.gramsPerUnit > 1
+        ? 'serving'
+        : 'g';
+  const qty = unit === 'g' ? 100 * servings : servings;
+  return computeIngredientMacros(ingredient, qty, unit);
+}
+
+export function formatIngredientServing(
+  ingredient: Pick<IngredientNutrition, 'defaultUnit' | 'gramsPerUnit'> & {
+    servingLabel?: string;
+  }
+): string {
+  const clean = ingredient.servingLabel?.trim();
+  if (clean && clean !== '100 g') return clean;
+  if (ingredient.defaultUnit === 'serving' && ingredient.gramsPerUnit > 0) {
+    return ingredient.gramsPerUnit === 100
+      ? '1 serving'
+      : `1 serving (${roundMacro(ingredient.gramsPerUnit)} g)`;
+  }
+  if (ingredient.defaultUnit === 'piece' && ingredient.gramsPerUnit > 0) {
+    return `1 piece (${roundMacro(ingredient.gramsPerUnit)} g)`;
+  }
+  return '100 g';
+}

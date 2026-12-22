@@ -12,6 +12,7 @@ import {
   meals,
   quickItems,
   systemSettings,
+  userIngredientFavorites,
   users,
   weightLogs,
 } from '../db/schema.ts';
@@ -22,6 +23,8 @@ import {
 } from '../db/permissions.ts';
 import {
   computeIngredientMacros,
+  parseServingGrams,
+  perServingToPer100g,
   roundMacro,
   sumMacros,
 } from '../lib/macros.ts';
@@ -271,29 +274,180 @@ apiRouter.put('/goals', async (req: AuthRequest, res) => {
   }
 });
 
+const ALLOWED_INGREDIENT_UNITS = new Set(['g', 'oz', 'tbsp', 'tsp', 'cup', 'piece', 'serving']);
+
+function normalizeIngredientInput(rawBody: Record<string, unknown>) {
+  const name = String(rawBody?.name ?? '').trim().slice(0, 90);
+  if (!name) {
+    throw new Error('Ingredient name is required.');
+  }
+  const category = String(rawBody?.category ?? 'Packaged / Quick').trim().slice(0, 40) || 'Packaged / Quick';
+  const rawUnit = String(rawBody?.defaultUnit ?? '').trim().toLowerCase();
+  const inputMode = rawBody?.inputMode === 'serving' ? 'serving' : 'per100g';
+  const defaultUnit = ALLOWED_INGREDIENT_UNITS.has(rawUnit)
+    ? rawUnit
+    : inputMode === 'serving'
+      ? 'serving'
+      : 'g';
+
+  const rawBarcode = String(rawBody?.barcode ?? '').trim();
+  if (rawBarcode && !/^\d{8,14}$/.test(rawBarcode)) {
+    throw new Error('Barcode must be an 8 to 14 digit UPC/EAN number.');
+  }
+  const barcode = rawBarcode || null;
+
+  const rawServingLabel = String(rawBody?.servingLabel ?? '').trim().slice(0, 80);
+  const parsedFromLabel = parseServingGrams(rawServingLabel);
+
+  const safeNonNeg = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  };
+
+  let gramsPerUnit: number;
+  let caloriesPer100g: number;
+  let proteinPer100g: number;
+  let fatPer100g: number;
+  let totalCarbsPer100g: number;
+  let fiberPer100g: number;
+  let servingLabel: string;
+
+  if (inputMode === 'serving') {
+    const explicitGrams = Number(rawBody?.gramsPerUnit);
+    gramsPerUnit =
+      Number.isFinite(explicitGrams) && explicitGrams > 0
+        ? roundMacro(explicitGrams)
+        : parsedFromLabel ?? 100;
+    const converted = perServingToPer100g(
+      {
+        calories: safeNonNeg(rawBody?.calories ?? rawBody?.caloriesPer100g),
+        protein: safeNonNeg(rawBody?.protein ?? rawBody?.proteinPer100g),
+        fat: safeNonNeg(rawBody?.fat ?? rawBody?.fatPer100g),
+        totalCarbs: safeNonNeg(rawBody?.totalCarbs ?? rawBody?.totalCarbsPer100g),
+        fiber: safeNonNeg(rawBody?.fiber ?? rawBody?.fiberPer100g),
+      },
+      gramsPerUnit
+    );
+    caloriesPer100g = converted.caloriesPer100g;
+    proteinPer100g = converted.proteinPer100g;
+    fatPer100g = converted.fatPer100g;
+    totalCarbsPer100g = converted.totalCarbsPer100g;
+    fiberPer100g = converted.fiberPer100g;
+    servingLabel = rawServingLabel || (gramsPerUnit === 100 ? '1 serving' : `1 serving (${gramsPerUnit} g)`);
+  } else {
+    const rawGrams = Number(rawBody?.gramsPerUnit);
+    gramsPerUnit = Number.isFinite(rawGrams) && rawGrams > 0 ? roundMacro(rawGrams) : 1;
+    caloriesPer100g = roundMacro(safeNonNeg(rawBody?.caloriesPer100g ?? rawBody?.calories));
+    proteinPer100g = roundMacro(safeNonNeg(rawBody?.proteinPer100g ?? rawBody?.protein));
+    fatPer100g = roundMacro(safeNonNeg(rawBody?.fatPer100g ?? rawBody?.fat));
+    totalCarbsPer100g = roundMacro(safeNonNeg(rawBody?.totalCarbsPer100g ?? rawBody?.totalCarbs));
+    fiberPer100g = roundMacro(
+      Math.min(totalCarbsPer100g, safeNonNeg(rawBody?.fiberPer100g ?? rawBody?.fiber))
+    );
+    servingLabel =
+      rawServingLabel ||
+      (defaultUnit === 'serving' || defaultUnit === 'piece'
+        ? `1 ${defaultUnit} (${gramsPerUnit} g)`
+        : '100 g');
+  }
+
+  return {
+    name,
+    category,
+    defaultUnit,
+    gramsPerUnit,
+    servingLabel,
+    barcode,
+    caloriesPer100g,
+    proteinPer100g,
+    fatPer100g,
+    totalCarbsPer100g,
+    fiberPer100g,
+  };
+}
+
+async function fetchUserFavoriteIds(userId: number): Promise<Set<number>> {
+  const run = () =>
+    db
+      .select({ ingredientId: userIngredientFavorites.ingredientId })
+      .from(userIngredientFavorites)
+      .where(eq(userIngredientFavorites.userId, userId));
+  try {
+    const favRows = await run();
+    return new Set(favRows.map((r) => r.ingredientId));
+  } catch (err) {
+    if (isPermissionDeniedError(err)) {
+      const granted = await tryGrantAppUserPrivileges();
+      if (granted) {
+        const favRows = await run();
+        return new Set(favRows.map((r) => r.ingredientId));
+      }
+    }
+    console.error('Failed to load user ingredient favorites:', err);
+    return new Set();
+  }
+}
+
 apiRouter.get('/ingredients', async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
     const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const favoritesOnly = req.query.favorites === 'true';
 
     const baseFilter = or(
+      eq(ingredients.isShared, true),
       eq(ingredients.isGlobal, true),
       eq(ingredients.createdByUserId, dbUser.id)
     );
 
-    const rows = q
-      ? await db
-          .select()
-          .from(ingredients)
-          .where(and(baseFilter, ilike(ingredients.name, `%${q}%`)))
-          .orderBy(ingredients.name)
-      : await db
-          .select()
-          .from(ingredients)
-          .where(baseFilter)
-          .orderBy(ingredients.isGlobal, ingredients.name);
+    const whereClause = q
+      ? and(
+          baseFilter,
+          or(ilike(ingredients.name, `%${q}%`), ilike(ingredients.category, `%${q}%`))
+        )
+      : baseFilter;
 
-    res.json({ ingredients: rows });
+    const [rows, favSet] = await Promise.all([
+      db
+        .select({
+          id: ingredients.id,
+          createdByUserId: ingredients.createdByUserId,
+          authorName: users.displayName,
+          name: ingredients.name,
+          category: ingredients.category,
+          defaultUnit: ingredients.defaultUnit,
+          gramsPerUnit: ingredients.gramsPerUnit,
+          servingLabel: ingredients.servingLabel,
+          barcode: ingredients.barcode,
+          caloriesPer100g: ingredients.caloriesPer100g,
+          proteinPer100g: ingredients.proteinPer100g,
+          fatPer100g: ingredients.fatPer100g,
+          totalCarbsPer100g: ingredients.totalCarbsPer100g,
+          fiberPer100g: ingredients.fiberPer100g,
+          isGlobal: ingredients.isGlobal,
+          isShared: ingredients.isShared,
+          createdAt: ingredients.createdAt,
+          updatedAt: ingredients.updatedAt,
+        })
+        .from(ingredients)
+        .leftJoin(users, eq(ingredients.createdByUserId, users.id))
+        .where(whereClause)
+        .orderBy(asc(ingredients.name)),
+      fetchUserFavoriteIds(dbUser.id),
+    ]);
+
+    const enriched = rows
+      .map((row) => ({
+        ...row,
+        authorName: row.authorName || (row.isGlobal ? 'SnapCarb' : 'Member'),
+        isFavorite: favSet.has(row.id),
+        isOwner:
+          row.createdByUserId === dbUser.id ||
+          dbUser.role === 'admin',
+      }))
+      .filter((row) => (!favoritesOnly ? true : row.isFavorite));
+
+    res.json({ ingredients: enriched });
   } catch (error) {
     console.error('Failed to fetch ingredients:', error);
     res.status(500).json({ error: 'Unable to load ingredients.' });
@@ -349,46 +503,268 @@ apiRouter.get('/ingredients/barcode/:code', async (req: AuthRequest, res) => {
   }
 });
 
-apiRouter.post('/ingredients', async (req: AuthRequest, res) => {
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+async function handleParseNutritionLabel(req: AuthRequest, res: import('express').Response) {
   try {
     const dbUser = req.dbUser!;
-    const name = String(req.body?.name ?? '').trim().slice(0, 80);
-    if (!name) {
-      res.status(400).json({ error: 'Ingredient name is required.' });
+    const rawBase64 = String(req.body?.imageBase64 ?? '').trim();
+    let mimeType = String(req.body?.mimeType ?? 'image/jpeg').trim().toLowerCase();
+
+    let cleanBase64 = rawBase64;
+    const dataUrlMatch = /^data:([^;]+);base64,(.+)$/i.exec(rawBase64);
+    if (dataUrlMatch) {
+      mimeType = dataUrlMatch[1].toLowerCase();
+      cleanBase64 = dataUrlMatch[2];
+    }
+
+    if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
+      res.status(400).json({ error: 'Upload a JPEG, PNG, or WebP photo of a nutrition facts label.' });
       return;
     }
 
-    const category = String(req.body?.category ?? 'Protein').trim().slice(0, 40) || 'Protein';
-    const defaultUnit = String(req.body?.defaultUnit ?? 'g').trim() || 'g';
-    const gramsPerUnit = Math.max(0.1, Number(req.body?.gramsPerUnit) || 1);
-    const caloriesPer100g = Math.max(0, Number(req.body?.caloriesPer100g) || 0);
-    const proteinPer100g = Math.max(0, Number(req.body?.proteinPer100g) || 0);
-    const fatPer100g = Math.max(0, Number(req.body?.fatPer100g) || 0);
-    const totalCarbsPer100g = Math.max(0, Number(req.body?.totalCarbsPer100g) || 0);
-    const fiberPer100g = Math.max(0, Math.min(totalCarbsPer100g, Number(req.body?.fiberPer100g) || 0));
+    if (!cleanBase64 || cleanBase64.length < 32) {
+      res.status(400).json({ error: 'Image data is missing or empty.' });
+      return;
+    }
+
+    const decodedBytes = Buffer.from(cleanBase64, 'base64').byteLength;
+    if (decodedBytes > 6 * 1024 * 1024) {
+      res.status(413).json({ error: 'Label photo must be under 6 MB.' });
+      return;
+    }
+
+    const result = await parseNutritionLabelImage(cleanBase64, mimeType);
+    logPm2('INFO', 'LOG', `Nutrition label scanned by ${dbUser.email}: "${result.name}"`);
+    res.json({ result });
+  } catch (error) {
+    const msg =
+      error instanceof Error
+        ? error.message
+        : 'Unable to read nutrition facts from that photo.';
+    logPm2('WARN', 'LOG', `Nutrition label scan failed: ${msg}`);
+    res.status(502).json({ error: msg });
+  }
+}
+
+apiRouter.post('/ingredients/parse-label', handleParseNutritionLabel);
+
+apiRouter.post('/ingredients', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const parsed = normalizeIngredientInput(req.body ?? {});
+    const isShared = req.body?.isShared === false ? false : true;
+    const markFavorite = Boolean(req.body?.isFavorite);
 
     const [created] = await db
       .insert(ingredients)
       .values({
         createdByUserId: dbUser.id,
-        name,
-        category,
-        defaultUnit,
-        gramsPerUnit,
-        caloriesPer100g,
-        proteinPer100g,
-        fatPer100g,
-        totalCarbsPer100g,
-        fiberPer100g,
+        ...parsed,
         isGlobal: false,
+        isShared,
+        updatedAt: new Date(),
       })
       .returning();
 
-    logPm2('INFO', 'MEAL', `Custom ingredient created by ${dbUser.email}: ${name}`);
-    res.status(201).json({ ingredient: created });
+    let isFavorite = false;
+    if (markFavorite) {
+      const insertFav = () =>
+        db
+          .insert(userIngredientFavorites)
+          .values({ userId: dbUser.id, ingredientId: created.id })
+          .onConflictDoNothing();
+      try {
+        await insertFav();
+        isFavorite = true;
+      } catch (err) {
+        if (isPermissionDeniedError(err) && (await tryGrantAppUserPrivileges())) {
+          await insertFav();
+          isFavorite = true;
+        }
+      }
+    }
+
+    logPm2('INFO', 'MEAL', `Shared ingredient created by ${dbUser.email}: ${parsed.name}`);
+    res.status(201).json({
+      ingredient: {
+        ...created,
+        authorName: dbUser.displayName,
+        isFavorite,
+        isOwner: true,
+      },
+    });
   } catch (error) {
+    const msg = error instanceof Error ? error.message : 'Unable to create ingredient.';
+    if (error instanceof Error && /required|barcode/i.test(msg)) {
+      res.status(400).json({ error: msg });
+      return;
+    }
     console.error('Failed to create ingredient:', error);
     res.status(500).json({ error: 'Unable to create ingredient.' });
+  }
+});
+
+apiRouter.put('/ingredients/:id', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid ingredient ID.' });
+      return;
+    }
+
+    const [existing] = await db
+      .select()
+      .from(ingredients)
+      .where(eq(ingredients.id, id))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: 'Ingredient not found.' });
+      return;
+    }
+
+    const canEdit =
+      dbUser.role === 'admin' ||
+      (!existing.isGlobal && existing.createdByUserId === dbUser.id);
+    if (!canEdit) {
+      res.status(403).json({ error: 'Only the creator or an admin can edit this ingredient.' });
+      return;
+    }
+
+    const parsed = normalizeIngredientInput(req.body ?? {});
+    const nextShared =
+      typeof req.body?.isShared === 'boolean' ? req.body.isShared : existing.isShared;
+
+    const [updated] = await db
+      .update(ingredients)
+      .set({
+        ...parsed,
+        isShared: nextShared,
+        updatedAt: new Date(),
+      })
+      .where(eq(ingredients.id, id))
+      .returning();
+
+    let isFavorite = (await fetchUserFavoriteIds(dbUser.id)).has(id);
+    if (typeof req.body?.isFavorite === 'boolean') {
+      if (req.body.isFavorite) {
+        await db
+          .insert(userIngredientFavorites)
+          .values({ userId: dbUser.id, ingredientId: id })
+          .onConflictDoNothing();
+        isFavorite = true;
+      } else {
+        await db
+          .delete(userIngredientFavorites)
+          .where(
+            and(
+              eq(userIngredientFavorites.userId, dbUser.id),
+              eq(userIngredientFavorites.ingredientId, id)
+            )
+          );
+        isFavorite = false;
+      }
+    }
+
+    let authorName = existing.isGlobal ? 'SnapCarb' : dbUser.displayName;
+    if (updated.createdByUserId && updated.createdByUserId !== dbUser.id) {
+      const [author] = await db
+        .select({ displayName: users.displayName })
+        .from(users)
+        .where(eq(users.id, updated.createdByUserId))
+        .limit(1);
+      authorName = author?.displayName || 'Member';
+    }
+
+    logPm2('INFO', 'MEAL', `Ingredient updated by ${dbUser.email}: ${updated.name}`);
+    res.json({
+      ingredient: {
+        ...updated,
+        authorName,
+        isFavorite,
+        isOwner: true,
+      },
+    });
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : 'Unable to update ingredient.';
+    if (error instanceof Error && /required|barcode/i.test(msg)) {
+      res.status(400).json({ error: msg });
+      return;
+    }
+    console.error('Failed to update ingredient:', error);
+    res.status(500).json({ error: 'Unable to update ingredient.' });
+  }
+});
+
+apiRouter.patch('/ingredients/:id/favorite', async (req: AuthRequest, res) => {
+  const dbUser = req.dbUser!;
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid ingredient ID.' });
+    return;
+  }
+
+  const nextFav = Boolean(req.body?.isFavorite);
+
+  const runToggle = async () => {
+    const [ing] = await db
+      .select({ id: ingredients.id })
+      .from(ingredients)
+      .where(
+        and(
+          eq(ingredients.id, id),
+          or(
+            eq(ingredients.isShared, true),
+            eq(ingredients.isGlobal, true),
+            eq(ingredients.createdByUserId, dbUser.id)
+          )
+        )
+      )
+      .limit(1);
+
+    if (!ing) {
+      return false;
+    }
+
+    if (nextFav) {
+      await db
+        .insert(userIngredientFavorites)
+        .values({ userId: dbUser.id, ingredientId: id })
+        .onConflictDoNothing();
+    } else {
+      await db
+        .delete(userIngredientFavorites)
+        .where(
+          and(
+            eq(userIngredientFavorites.userId, dbUser.id),
+            eq(userIngredientFavorites.ingredientId, id)
+          )
+        );
+    }
+    return true;
+  };
+
+  try {
+    const found = await runToggle();
+    if (!found) {
+      res.status(404).json({ error: 'Ingredient not found.' });
+      return;
+    }
+    res.json({ ingredientId: id, isFavorite: nextFav });
+  } catch (error) {
+    if (isPermissionDeniedError(error) && (await tryGrantAppUserPrivileges())) {
+      const found = await runToggle();
+      if (!found) {
+        res.status(404).json({ error: 'Ingredient not found.' });
+        return;
+      }
+      res.json({ ingredientId: id, isFavorite: nextFav });
+      return;
+    }
+    console.error('Failed to toggle favorite ingredient:', error);
+    res.status(500).json({ error: 'Unable to update favorite status.' });
   }
 });
 
@@ -404,11 +780,19 @@ apiRouter.delete('/ingredients/:id', async (req: AuthRequest, res) => {
     const [existing] = await db
       .select()
       .from(ingredients)
-      .where(and(eq(ingredients.id, id), eq(ingredients.createdByUserId, dbUser.id)))
+      .where(eq(ingredients.id, id))
       .limit(1);
 
     if (!existing) {
-      res.status(404).json({ error: 'Custom ingredient not found.' });
+      res.status(404).json({ error: 'Ingredient not found.' });
+      return;
+    }
+
+    const canDelete =
+      dbUser.role === 'admin' ||
+      (!existing.isGlobal && existing.createdByUserId === dbUser.id);
+    if (!canDelete) {
+      res.status(403).json({ error: 'Only the creator or an admin can delete this ingredient.' });
       return;
     }
 
@@ -420,7 +804,7 @@ apiRouter.delete('/ingredients/:id', async (req: AuthRequest, res) => {
 
     if (usedInMeal.length > 0) {
       res.status(409).json({
-        error: 'This ingredient is used in one of your meals. Remove it from meals first.',
+        error: 'This ingredient is used in one or more meals. Remove it from meals first.',
       });
       return;
     }
@@ -597,7 +981,11 @@ async function resolveMealIngredients(
     .where(
       and(
         sql`${ingredients.id} IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`,
-        or(eq(ingredients.isGlobal, true), eq(ingredients.createdByUserId, userId))
+        or(
+          eq(ingredients.isShared, true),
+          eq(ingredients.isGlobal, true),
+          eq(ingredients.createdByUserId, userId)
+        )
       )
     );
 
@@ -995,7 +1383,11 @@ apiRouter.post('/logs', async (req: AuthRequest, res) => {
         .where(
           and(
             eq(ingredients.id, targetIngId),
-            or(eq(ingredients.isGlobal, true), eq(ingredients.createdByUserId, dbUser.id))
+            or(
+              eq(ingredients.isShared, true),
+              eq(ingredients.isGlobal, true),
+              eq(ingredients.createdByUserId, dbUser.id)
+            )
           )
         )
         .limit(1);
@@ -1833,49 +2225,7 @@ apiRouter.delete('/quick-items/:id', async (req: AuthRequest, res) => {
   }
 });
 
-const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-
-apiRouter.post('/quick-items/parse-label', async (req: AuthRequest, res) => {
-  try {
-    const dbUser = req.dbUser!;
-    const rawBase64 = String(req.body?.imageBase64 ?? '').trim();
-    let mimeType = String(req.body?.mimeType ?? 'image/jpeg').trim().toLowerCase();
-
-    let cleanBase64 = rawBase64;
-    const dataUrlMatch = /^data:([^;]+);base64,(.+)$/i.exec(rawBase64);
-    if (dataUrlMatch) {
-      mimeType = dataUrlMatch[1].toLowerCase();
-      cleanBase64 = dataUrlMatch[2];
-    }
-
-    if (!ALLOWED_IMAGE_MIMES.has(mimeType)) {
-      res.status(400).json({ error: 'Upload a JPEG, PNG, or WebP photo of a nutrition facts label.' });
-      return;
-    }
-
-    if (!cleanBase64 || cleanBase64.length < 32) {
-      res.status(400).json({ error: 'Image data is missing or empty.' });
-      return;
-    }
-
-    const decodedBytes = Buffer.from(cleanBase64, 'base64').byteLength;
-    if (decodedBytes > 6 * 1024 * 1024) {
-      res.status(413).json({ error: 'Label photo must be under 6 MB.' });
-      return;
-    }
-
-    const result = await parseNutritionLabelImage(cleanBase64, mimeType);
-    logPm2('INFO', 'LOG', `Nutrition label scanned by ${dbUser.email}: "${result.name}"`);
-    res.json({ result });
-  } catch (error) {
-    const msg =
-      error instanceof Error
-        ? error.message
-        : 'Unable to read nutrition facts from that photo.';
-    logPm2('WARN', 'LOG', `Nutrition label scan failed: ${msg}`);
-    res.status(502).json({ error: msg });
-  }
-});
+apiRouter.post('/quick-items/parse-label', handleParseNutritionLabel);
 
 // ============================================================================
 // Body Weight & BMI Progress Tracking

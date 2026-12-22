@@ -1,24 +1,28 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Camera,
   Check,
   ChefHat,
   Copy,
   Edit3,
   Globe,
-  Loader2,
   Lock,
   Plus,
   ScanBarcode,
   Search,
-  Share2,
-  Sparkles,
+  Star,
   Trash2,
   UtensilsCrossed,
-  X,
 } from 'lucide-react';
-import type { Ingredient, IngredientLookupResult, Meal } from '../types.ts';
+import type {
+  Ingredient,
+  IngredientLookupResult,
+  IngredientPayload,
+  Meal,
+  NutritionLabelResult,
+} from '../types.ts';
 import { computeIngredientMacros, roundMacro, sumMacros } from '../lib/macros.ts';
-import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
+import { IngredientFormModal } from './IngredientFormModal.tsx';
 
 interface MealsViewProps {
   meals: Meal[];
@@ -36,19 +40,14 @@ interface MealsViewProps {
   onDeleteMeal: (id: number) => Promise<void>;
   onToggleShare: (id: number, isShared: boolean) => Promise<void>;
   onLogMealToday: (meal: Meal) => Promise<void>;
-  onCreateIngredient: (payload: {
-    name: string;
-    category: string;
-    defaultUnit: string;
-    gramsPerUnit: number;
-    caloriesPer100g: number;
-    proteinPer100g: number;
-    fatPer100g: number;
-    totalCarbsPer100g: number;
-    fiberPer100g: number;
-  }) => Promise<Ingredient>;
+  onSaveIngredient: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
+  onToggleFavoriteIngredient: (id: number, isFavorite: boolean) => Promise<void>;
   onLookupIngredient: (query: string) => Promise<IngredientLookupResult>;
   onLookupBarcode: (code: string) => Promise<IngredientLookupResult>;
+  onParseNutritionLabel: (
+    imageBase64: string,
+    mimeType: string
+  ) => Promise<NutritionLabelResult>;
 }
 
 interface DraftItem {
@@ -67,9 +66,11 @@ export const MealsView: React.FC<MealsViewProps> = ({
   onDeleteMeal,
   onToggleShare,
   onLogMealToday,
-  onCreateIngredient,
+  onSaveIngredient,
+  onToggleFavoriteIngredient,
   onLookupIngredient,
   onLookupBarcode,
+  onParseNutritionLabel,
 }) => {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | undefined>(undefined);
@@ -80,37 +81,33 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [isShared, setIsShared] = useState(false);
   const [items, setItems] = useState<DraftItem[]>([]);
   const [ingSearch, setIngSearch] = useState('');
+  const [pantryFilter, setPantryFilter] = useState<'all' | 'favorites'>('all');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
-  // Custom ingredient modal
-  const [customIngOpen, setCustomIngOpen] = useState(false);
-  const [ciName, setCiName] = useState('');
-  const [ciCat, setCiCat] = useState('Protein');
-  const [ciUnit, setCiUnit] = useState('g');
-  const [ciGramsPerUnit, setCiGramsPerUnit] = useState('1');
-  const [ciCals, setCiCals] = useState('150');
-  const [ciProtein, setCiProtein] = useState('20');
-  const [ciFat, setCiFat] = useState('8');
-  const [ciCarbs, setCiCarbs] = useState('2');
-  const [ciFiber, setCiFiber] = useState('0');
-  const [ciLookingUp, setCiLookingUp] = useState(false);
-  const [ciSaving, setCiSaving] = useState(false);
-  const [ciLookupNote, setCiLookupNote] = useState<string | null>(null);
-  const [ciError, setCiError] = useState<string | null>(null);
-  const [barcodeOpen, setBarcodeOpen] = useState(false);
+  // Unified Ingredient modal (supports barcode scan, nutrition label scan, name lookup)
+  const [ingModalOpen, setIngModalOpen] = useState(false);
+  const [ingModalMode, setIngModalMode] = useState<'barcode' | 'label' | null>(null);
+  const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
+
+  const favCount = useMemo(
+    () => ingredients.filter((i) => i.isFavorite).length,
+    [ingredients]
+  );
 
   const filteredIngredients = useMemo(() => {
     const q = ingSearch.trim().toLowerCase();
-    return q
-      ? ingredients.filter(
-          (i) =>
-            i.name.toLowerCase().includes(q) ||
-            i.category.toLowerCase().includes(q)
-        )
-      : ingredients;
-  }, [ingredients, ingSearch]);
+    return ingredients.filter((i) => {
+      if (pantryFilter === 'favorites' && !i.isFavorite) return false;
+      if (!q) return true;
+      return (
+        i.name.toLowerCase().includes(q) ||
+        i.category.toLowerCase().includes(q) ||
+        (i.barcode ?? '').includes(q)
+      );
+    });
+  }, [ingredients, ingSearch, pantryFilter]);
 
   const liveTotals = useMemo(() => {
     const itemMacros = items.map((it) =>
@@ -212,74 +209,21 @@ export const MealsView: React.FC<MealsViewProps> = ({
     }
   };
 
-  const applyLookupToCustomIng = (result: IngredientLookupResult) => {
-    setCiName(result.matchedName);
-    setCiCat(result.category);
-    setCiUnit(result.defaultUnit);
-    setCiGramsPerUnit(String(result.gramsPerUnit));
-    setCiCals(String(result.caloriesPer100g));
-    setCiProtein(String(result.proteinPer100g));
-    setCiFat(String(result.fatPer100g));
-    setCiCarbs(String(result.totalCarbsPer100g));
-    setCiFiber(String(result.fiberPer100g));
-    setCiLookupNote(
-      `Matched "${result.matchedName}" (${result.netCarbsPer100g}g net carbs / 100g via ${result.source})`
-    );
-  };
-
-  const handleLookupCustomIng = async () => {
-    const query = ciName.trim();
-    if (query.length < 2) {
-      setCiError('Enter an ingredient name first (at least 2 characters).');
-      return;
+  const handleSaveAndUseIngredient = async (
+    payload: IngredientPayload,
+    editId?: number
+  ): Promise<Ingredient> => {
+    const saved = await onSaveIngredient(payload, editId);
+    if (!editId) {
+      addIngredientToDraft(saved);
+    } else {
+      setItems((prev) =>
+        prev.map((it) =>
+          it.ingredient.id === saved.id ? { ...it, ingredient: saved } : it
+        )
+      );
     }
-    setCiError(null);
-    setCiLookupNote(null);
-    setCiLookingUp(true);
-    try {
-      const result = await onLookupIngredient(query);
-      applyLookupToCustomIng(result);
-    } catch (err) {
-      setCiError(err instanceof Error ? err.message : 'Unable to look up nutrition values.');
-    } finally {
-      setCiLookingUp(false);
-    }
-  };
-
-  const handleBarcodeDetected = async (code: string) => {
-    setCiError(null);
-    setCiLookupNote(null);
-    setCustomIngOpen(true);
-    const result = await onLookupBarcode(code);
-    applyLookupToCustomIng(result);
-  };
-
-  const handleCreateCustomIng = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!ciName.trim()) return;
-    setCiError(null);
-    setCiSaving(true);
-    try {
-      const created = await onCreateIngredient({
-        name: ciName.trim(),
-        category: ciCat,
-        defaultUnit: ciUnit,
-        gramsPerUnit: Number(ciGramsPerUnit) || 1,
-        caloriesPer100g: Number(ciCals) || 0,
-        proteinPer100g: Number(ciProtein) || 0,
-        fatPer100g: Number(ciFat) || 0,
-        totalCarbsPer100g: Number(ciCarbs) || 0,
-        fiberPer100g: Number(ciFiber) || 0,
-      });
-      addIngredientToDraft(created);
-      setCiName('');
-      setCiLookupNote(null);
-      setCustomIngOpen(false);
-    } catch (err) {
-      setCiError(err instanceof Error ? err.message : 'Unable to save custom ingredient.');
-    } finally {
-      setCiSaving(false);
-    }
+    return saved;
   };
 
   const copyShareCode = (code: string) => {
@@ -482,6 +426,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
                             <option value="tsp">tsp</option>
                             <option value="cup">cup</option>
                             <option value="piece">piece</option>
+                            <option value="serving">serving</option>
                           </select>
                           <button
                             type="button"
@@ -519,216 +464,161 @@ export const MealsView: React.FC<MealsViewProps> = ({
             </div>
           </div>
 
-          {/* Right: Ingredient Catalog Picker */}
-          <div className="lg:col-span-5 bg-white rounded-2xl border border-[#E2EBE4] p-5 space-y-4">
+          {/* Right: Shared Ingredient Pantry */}
+          <div className="lg:col-span-5 bg-white rounded-2xl border border-[#E2EBE4] p-5 space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-display text-base font-bold text-[#132A20]">
-                Ingredient Pantry
+                Shared Ingredients
               </h3>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
-                    setCiError(null);
-                    setCiLookupNote(null);
-                    setBarcodeOpen(true);
+                    setEditingIng(null);
+                    setIngModalMode('barcode');
+                    setIngModalOpen(true);
                   }}
-                  className="min-h-[38px] px-3 rounded-lg border border-[#A7D7B8] bg-white hover:bg-[#EDF5EF] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  title="Scan package barcode"
+                  className="min-h-[36px] px-2.5 rounded-lg border border-[#A7D7B8] bg-white hover:bg-[#EDF5EF] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <ScanBarcode className="w-3.5 h-3.5" />
-                  <span>Scan Barcode</span>
+                  <span>Barcode</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => {
-                    setCiError(null);
-                    setCiLookupNote(null);
-                    setCustomIngOpen(true);
+                    setEditingIng(null);
+                    setIngModalMode('label');
+                    setIngModalOpen(true);
                   }}
-                  className="min-h-[38px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  title="Read nutrition label photo"
+                  className="min-h-[36px] px-2.5 rounded-lg border border-[#A7D7B8] bg-white hover:bg-[#EDF5EF] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Label</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingIng(null);
+                    setIngModalMode(null);
+                    setIngModalOpen(true);
+                  }}
+                  className="min-h-[36px] px-2.5 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" />
-                  <span>Custom Food</span>
+                  <span>Add Food</span>
                 </button>
               </div>
             </div>
 
-            <div className="relative">
-              <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                placeholder="Search avocado, salmon, chia..."
-                value={ingSearch}
-                onChange={(e) => setIngSearch(e.target.value)}
-                className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-[#D4E2D7] text-sm"
-              />
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Search shared ingredients..."
+                  value={ingSearch}
+                  onChange={(e) => setIngSearch(e.target.value)}
+                  className="w-full min-h-[40px] pl-9 pr-3 rounded-xl border border-[#D4E2D7] text-sm"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setPantryFilter((p) => (p === 'favorites' ? 'all' : 'favorites'))
+                }
+                title="Show favorite Quick Entry ingredients only"
+                className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+                  pantryFilter === 'favorites'
+                    ? 'bg-[#FEF9C3] border-[#FDE047] text-[#854D0E]'
+                    : 'bg-[#F6FAF7] border-[#D4E2D7] text-[#476355]'
+                }`}
+              >
+                <Star
+                  className={`w-3.5 h-3.5 ${pantryFilter === 'favorites' ? 'fill-[#CA8A04] text-[#CA8A04]' : ''}`}
+                />
+                <span>{favCount}</span>
+              </button>
             </div>
 
             <div className="max-h-[420px] overflow-y-auto divide-y divide-[#EDF5EF] pr-1">
-              {filteredIngredients.map((ing) => {
-                const net100 = roundMacro(Math.max(0, ing.totalCarbsPer100g - ing.fiberPer100g));
-                return (
-                  <button
-                    key={ing.id}
-                    type="button"
-                    onClick={() => addIngredientToDraft(ing)}
-                    className="w-full py-2.5 px-2 text-left flex items-center justify-between gap-3 hover:bg-[#F6FAF7] rounded-xl transition-colors cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-semibold text-[#132A20] truncate">{ing.name}</p>
-                      <p className="text-xs text-[#527062] font-mono tabular-nums">
-                        {ing.category} · {net100}g net / 100g · {ing.caloriesPer100g} kcal
-                      </p>
+              {filteredIngredients.length === 0 ? (
+                <p className="py-6 text-center text-xs text-[#527062]">
+                  {pantryFilter === 'favorites'
+                    ? 'No favorited ingredients yet. Tap the star icon on any ingredient to tag it for Quick Entry.'
+                    : 'No matching ingredients found.'}
+                </p>
+              ) : (
+                filteredIngredients.map((ing) => {
+                  const net100 = roundMacro(Math.max(0, ing.totalCarbsPer100g - ing.fiberPer100g));
+                  return (
+                    <div
+                      key={ing.id}
+                      className="w-full py-2.5 px-1.5 flex items-center justify-between gap-2 hover:bg-[#F6FAF7] rounded-xl transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onToggleFavoriteIngredient(ing.id, !ing.isFavorite)}
+                        aria-label={
+                          ing.isFavorite
+                            ? `Remove ${ing.name} from favorites`
+                            : `Favorite ${ing.name} for Quick Entry`
+                        }
+                        title={
+                          ing.isFavorite
+                            ? 'Favorited (in Quick Entry)'
+                            : 'Star to show in Quick Entry'
+                        }
+                        className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center shrink-0 hover:bg-[#FEF9C3] cursor-pointer"
+                      >
+                        <Star
+                          className={`w-4 h-4 ${
+                            ing.isFavorite
+                              ? 'fill-[#CA8A04] text-[#CA8A04]'
+                              : 'text-[#94A89C]'
+                          }`}
+                        />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => addIngredientToDraft(ing)}
+                        className="min-w-0 flex-1 text-left flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#132A20] truncate">
+                            {ing.name}
+                          </p>
+                          <p className="text-xs text-[#527062] font-mono tabular-nums truncate">
+                            {ing.category} · {net100}g net / 100g · {Math.round(ing.caloriesPer100g)} kcal
+                          </p>
+                        </div>
+                        <span className="min-h-[34px] min-w-[34px] rounded-lg bg-[#EDF5EF] text-[#15803D] flex items-center justify-center shrink-0">
+                          <Plus className="w-4 h-4" />
+                        </span>
+                      </button>
                     </div>
-                    <span className="min-h-[36px] min-w-[36px] rounded-lg bg-[#EDF5EF] text-[#15803D] flex items-center justify-center shrink-0">
-                      <Plus className="w-4 h-4" />
-                    </span>
-                  </button>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
         </form>
 
-        {/* Custom Ingredient Modal */}
-        {customIngOpen && (
-          <div className="fixed inset-0 z-50 bg-black/45 backdrop-blur-sm flex items-center justify-center p-4">
-            <div className="bg-white w-full max-w-md rounded-3xl border border-[#E2EBE4] p-6">
-              <div className="flex items-center justify-between pb-3 border-b border-[#EDF5EF]">
-                <h3 className="font-display text-lg font-bold text-[#132A20]">
-                  New Custom Ingredient (per 100g)
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setCustomIngOpen(false)}
-                  className="min-h-[38px] min-w-[38px] rounded-lg flex items-center justify-center text-[#527062] cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <form onSubmit={handleCreateCustomIng} className="mt-4 space-y-3">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-semibold text-[#476355]">Name</label>
-                    <button
-                      type="button"
-                      onClick={() => setBarcodeOpen(true)}
-                      className="text-xs font-semibold text-[#15803D] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <ScanBarcode className="w-3.5 h-3.5" />
-                      <span>Scan Barcode</span>
-                    </button>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      required
-                      value={ciName}
-                      onChange={(e) => setCiName(e.target.value)}
-                      placeholder="e.g. Macadamia Nuts"
-                      className="flex-1 min-w-0 min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] text-sm"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleLookupCustomIng}
-                      disabled={ciLookingUp || !ciName.trim()}
-                      className="min-h-[42px] px-3.5 rounded-xl bg-[#EDF5EF] hover:bg-[#DCFCE7] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-55"
-                    >
-                      {ciLookingUp ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>Looking up...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Look Up Macros</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  {ciLookupNote && (
-                    <p className="mt-1.5 text-[11px] font-medium text-[#15803D]">
-                      {ciLookupNote}
-                    </p>
-                  )}
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-[#476355] mb-1">Category</label>
-                    <input type="text" value={ciCat} onChange={(e) => setCiCat(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] text-sm" />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-[#476355] mb-1">Default Unit</label>
-                    <select value={ciUnit} onChange={(e) => setCiUnit(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm">
-                      <option value="g">g</option>
-                      <option value="oz">oz</option>
-                      <option value="tbsp">tbsp</option>
-                      <option value="cup">cup</option>
-                      <option value="piece">piece</option>
-                    </select>
-                  </div>
-                </div>
-                {ciUnit !== 'g' && (
-                  <div>
-                    <label className="block text-xs font-semibold text-[#476355] mb-1">
-                      Grams per {ciUnit}
-                    </label>
-                    <input type="number" step="any" min="0.1" value={ciGramsPerUnit} onChange={(e) => setCiGramsPerUnit(e.target.value)} className="w-full min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] font-mono text-sm" />
-                  </div>
-                )}
-                <div className="grid grid-cols-3 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#476355] mb-1">kcal/100g</label>
-                    <input type="number" step="any" min="0" value={ciCals} onChange={(e) => setCiCals(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#476355] mb-1">Protein/100g</label>
-                    <input type="number" step="any" min="0" value={ciProtein} onChange={(e) => setCiProtein(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fat/100g</label>
-                    <input type="number" step="any" min="0" value={ciFat} onChange={(e) => setCiFat(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#476355] mb-1">Carbs/100g</label>
-                    <input type="number" step="any" min="0" value={ciCarbs} onChange={(e) => setCiCarbs(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fiber/100g</label>
-                    <input type="number" step="any" min="0" value={ciFiber} onChange={(e) => setCiFiber(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm" />
-                  </div>
-                  <div className="flex flex-col justify-end">
-                    <div className="min-h-[40px] px-2.5 rounded-lg bg-[#EDF5EF] flex flex-col justify-center">
-                      <span className="text-[10px] font-semibold text-[#527062] leading-none">Net/100g</span>
-                      <span className="font-mono text-xs font-bold text-[#15803D] tabular-nums mt-0.5">
-                        {roundMacro(Math.max(0, (Number(ciCarbs) || 0) - (Number(ciFiber) || 0)))}g
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                {ciError && (
-                  <p role="alert" className="text-xs font-medium text-[#DC2626]">
-                    {ciError}
-                  </p>
-                )}
-                <div className="flex justify-end gap-2 pt-2">
-                  <button type="button" onClick={() => setCustomIngOpen(false)} className="min-h-[42px] px-4 rounded-xl border border-[#D4E2D7] text-sm font-semibold text-[#476355] cursor-pointer">
-                    Cancel
-                  </button>
-                  <button type="submit" disabled={ciSaving || ciLookingUp} className="min-h-[42px] px-4 rounded-xl bg-[#15803D] text-white text-sm font-semibold cursor-pointer disabled:opacity-60">
-                    {ciSaving ? 'Saving...' : 'Save & Add'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-        <BarcodeScannerModal
-          open={barcodeOpen}
-          onClose={() => setBarcodeOpen(false)}
-          onDetected={handleBarcodeDetected}
+        <IngredientFormModal
+          open={ingModalOpen}
+          onClose={() => {
+            setIngModalOpen(false);
+            setEditingIng(null);
+            setIngModalMode(null);
+          }}
+          editingIngredient={editingIng}
+          initialMode={ingModalMode}
+          onSave={handleSaveAndUseIngredient}
+          onLookupIngredient={onLookupIngredient}
+          onLookupBarcode={onLookupBarcode}
+          onParseNutritionLabel={onParseNutritionLabel}
         />
       </div>
     );

@@ -2,38 +2,39 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
-  BookmarkCheck,
   Calendar,
   Camera,
   CheckCircle2,
-  Copy,
   Edit3,
   Flame,
-  Globe,
   Loader2,
-  Lock,
   Plus,
   ScanBarcode,
   Search,
-  Share2,
-  Sparkles,
+  Star,
   Trash2,
   Utensils,
   X,
 } from 'lucide-react';
 import { MacroRing } from './MacroRing.tsx';
-import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
+import { IngredientFormModal } from './IngredientFormModal.tsx';
 import type {
   DailyLogEntry,
   Ingredient,
   IngredientLookupResult,
+  IngredientPayload,
   MacroGoals,
   MacroTotals,
   Meal,
   NutritionLabelResult,
-  QuickItem,
 } from '../types.ts';
-import { computeIngredientMacros, roundMacro } from '../lib/macros.ts';
+import {
+  computeIngredientMacros,
+  formatIngredientServing,
+  getIngredientServingMacros,
+  parseServingGrams,
+  roundMacro,
+} from '../lib/macros.ts';
 import { GOAL_STRATEGIES } from '../lib/bodyMetrics.ts';
 
 interface DailyTrackerViewProps {
@@ -45,9 +46,6 @@ interface DailyTrackerViewProps {
   meals: Meal[];
   sharedMeals: Meal[];
   ingredients: Ingredient[];
-  quickItems: QuickItem[];
-  sharedQuickItems: QuickItem[];
-  allowCommunitySharing: boolean;
   loading: boolean;
   onLogMeal: (payload: {
     mealId?: number;
@@ -82,32 +80,10 @@ interface DailyTrackerViewProps {
     }
   ) => Promise<void>;
   onDeleteLog: (id: number) => Promise<void>;
-  onSaveQuickItem: (payload: {
-    name: string;
-    servingNote: string;
-    calories: number;
-    protein: number;
-    fat: number;
-    totalCarbs: number;
-    fiber: number;
-    isShared?: boolean;
-  }) => Promise<QuickItem>;
-  onUpdateQuickItem: (
-    id: number,
-    payload: {
-      name: string;
-      servingNote: string;
-      calories: number;
-      protein: number;
-      fat: number;
-      totalCarbs: number;
-      fiber: number;
-      isShared?: boolean;
-    }
-  ) => Promise<QuickItem>;
-  onDeleteQuickItem: (id: number) => Promise<void>;
-  onToggleShareQuickItem: (id: number, isShared: boolean) => Promise<void>;
-  onCloneQuickItem: (id: number) => Promise<void>;
+  onSaveIngredient: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
+  onDeleteIngredient: (id: number) => Promise<void>;
+  onToggleFavoriteIngredient: (id: number, isFavorite: boolean) => Promise<void>;
+  onLookupIngredient: (query: string) => Promise<IngredientLookupResult>;
   onParseNutritionLabel: (
     imageBase64: string,
     mimeType: string
@@ -137,54 +113,6 @@ function shiftIsoDate(isoDate: string, deltaDays: number): string {
   return d.toISOString().slice(0, 10);
 }
 
-async function prepareImageForUpload(
-  file: File
-): Promise<{ base64: string; mimeType: string }> {
-  const dataUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Failed to read selected image.'));
-    reader.readAsDataURL(file);
-  });
-
-  // Downscale oversized smartphone images via canvas for fast, reliable upload
-  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-    const el = new Image();
-    el.onload = () => resolve(el);
-    el.onerror = () => reject(new Error('Invalid image file.'));
-    el.src = dataUrl;
-  });
-
-  const maxDim = 1400;
-  let targetW = img.width;
-  let targetH = img.height;
-  if (targetW > maxDim || targetH > maxDim) {
-    const scale = maxDim / Math.max(targetW, targetH);
-    targetW = Math.round(targetW * scale);
-    targetH = Math.round(targetH * scale);
-  }
-
-  const canvas = document.createElement('canvas');
-  canvas.width = targetW;
-  canvas.height = targetH;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) {
-    const commaIdx = dataUrl.indexOf(',');
-    return {
-      base64: commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl,
-      mimeType: file.type === 'image/png' || file.type === 'image/webp' ? file.type : 'image/jpeg',
-    };
-  }
-  ctx.drawImage(img, 0, 0, targetW, targetH);
-  const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
-  const compressedUrl = canvas.toDataURL(outMime, 0.85);
-  const commaIdx = compressedUrl.indexOf(',');
-  return {
-    base64: commaIdx >= 0 ? compressedUrl.slice(commaIdx + 1) : compressedUrl,
-    mimeType: outMime,
-  };
-}
-
 export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   selectedDate,
   onSelectDate,
@@ -194,19 +122,15 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   meals,
   sharedMeals,
   ingredients,
-  quickItems,
-  sharedQuickItems,
-  allowCommunitySharing,
   loading,
   onLogMeal,
   onMoveLog,
   onUpdateLog,
   onDeleteLog,
-  onSaveQuickItem,
-  onUpdateQuickItem,
-  onDeleteQuickItem,
-  onToggleShareQuickItem,
-  onCloneQuickItem,
+  onSaveIngredient,
+  onDeleteIngredient,
+  onToggleFavoriteIngredient,
+  onLookupIngredient,
   onParseNutritionLabel,
   onLookupBarcode,
 }) => {
@@ -221,8 +145,10 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   const [ingQty, setIngQty] = useState<string>('100');
   const [ingUnit, setIngUnit] = useState<string>('g');
 
-  // Quick Entry + Saved Quick Items + Label Scanner
-  const [selectedQuickItemId, setSelectedQuickItemId] = useState<number>(0);
+  // Quick Entry (pulls from Favorite Ingredients + optional one-off manual entry)
+  const [selectedFavIngId, setSelectedFavIngId] = useState<number>(0);
+  const [favSearch, setFavSearch] = useState('');
+  const [quickManualMode, setQuickManualMode] = useState(false);
   const [customName, setCustomName] = useState('');
   const [customServingNote, setCustomServingNote] = useState('1 serving');
   const [customServings, setCustomServings] = useState('1');
@@ -231,33 +157,23 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   const [customFat, setCustomFat] = useState('16');
   const [customTotalCarbs, setCustomTotalCarbs] = useState('4');
   const [customFiber, setCustomFiber] = useState('1');
-  const [saveAsQuickItem, setSaveAsQuickItem] = useState(false);
-  const [saveShareQuickItem, setSaveShareQuickItem] = useState(false);
-  const [labelScanning, setLabelScanning] = useState(false);
-  const [labelScanNote, setLabelScanNote] = useState<string | null>(null);
-  const [barcodeTarget, setBarcodeTarget] = useState<'quick_entry' | 'quick_manager' | null>(null);
+  const [saveAsSharedFav, setSaveAsSharedFav] = useState(false);
 
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
-  // Quick Items Manager Modal
-  const [manageQuickOpen, setManageQuickOpen] = useState(false);
-  const [editingQuickId, setEditingQuickId] = useState<number | null>(null);
-  const [qiName, setQiName] = useState('');
-  const [qiServing, setQiServing] = useState('1 serving');
-  const [qiCals, setQiCals] = useState('0');
-  const [qiProtein, setQiProtein] = useState('0');
-  const [qiFat, setQiFat] = useState('0');
-  const [qiCarbs, setQiCarbs] = useState('0');
-  const [qiFiber, setQiFiber] = useState('0');
-  const [qiShared, setQiShared] = useState(false);
-  const [qiSaving, setQiSaving] = useState(false);
-  const [qiScanning, setQiScanning] = useState(false);
-  const [qiError, setQiError] = useState<string | null>(null);
-  const [togglingShareId, setTogglingShareId] = useState<number | null>(null);
-  const [cloningQuickId, setCloningQuickId] = useState<number | null>(null);
-  const [copiedShareCodeId, setCopiedShareCodeId] = useState<number | null>(null);
+  // Unified Shared Ingredients Manager + Editor Modal
+  const [manageIngOpen, setManageIngOpen] = useState(false);
+  const [ingManagerTab, setIngManagerTab] = useState<'favorites' | 'all'>('favorites');
+  const [ingManagerSearch, setIngManagerSearch] = useState('');
+  const [ingManagerError, setIngManagerError] = useState<string | null>(null);
+  const [deletingIngId, setDeletingIngId] = useState<number | null>(null);
+
+  const [ingFormOpen, setIngFormOpen] = useState(false);
+  const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
+  const [ingFormMode, setIngFormMode] = useState<'barcode' | 'label' | null>(null);
+  const [ingFormDefaultFav, setIngFormDefaultFav] = useState(true);
 
   // Move Entry Modal
   const [movingEntry, setMovingEntry] = useState<DailyLogEntry | null>(null);
@@ -290,13 +206,35 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     return [...meals, ...sharedMeals.filter((m) => !myIds.has(m.id))];
   }, [meals, sharedMeals]);
 
-  const communityOnlyQuickItems = useMemo(() => {
-    const myIds = new Set(quickItems.map((q) => q.id));
-    const myUserId = quickItems[0]?.userId;
-    return sharedQuickItems.filter(
-      (q) => !myIds.has(q.id) && (myUserId === undefined || q.userId !== myUserId)
+  const favoriteIngredients = useMemo(
+    () => ingredients.filter((i) => i.isFavorite),
+    [ingredients]
+  );
+
+  const filteredFavorites = useMemo(() => {
+    const q = favSearch.trim().toLowerCase();
+    if (!q) return favoriteIngredients;
+    return favoriteIngredients.filter(
+      (i) =>
+        i.name.toLowerCase().includes(q) ||
+        i.category.toLowerCase().includes(q) ||
+        (i.barcode ?? '').includes(q)
     );
-  }, [quickItems, sharedQuickItems]);
+  }, [favoriteIngredients, favSearch]);
+
+  const managerIngredients = useMemo(() => {
+    const q = ingManagerSearch.trim().toLowerCase();
+    return ingredients.filter((i) => {
+      if (ingManagerTab === 'favorites' && !i.isFavorite) return false;
+      if (!q) return true;
+      return (
+        i.name.toLowerCase().includes(q) ||
+        i.category.toLowerCase().includes(q) ||
+        (i.authorName ?? '').toLowerCase().includes(q) ||
+        (i.barcode ?? '').includes(q)
+      );
+    });
+  }, [ingredients, ingManagerTab, ingManagerSearch]);
 
   const filteredMeals = useMemo(() => {
     const q = mealSearch.trim().toLowerCase();
@@ -315,7 +253,8 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     return ingredients.filter(
       (i) =>
         i.name.toLowerCase().includes(q) ||
-        i.category.toLowerCase().includes(q)
+        i.category.toLowerCase().includes(q) ||
+        (i.barcode ?? '').includes(q)
     );
   }, [ingredients, ingredientSearch]);
 
@@ -323,6 +262,8 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     filteredMeals.find((m) => m.id === selectedMealId) ?? filteredMeals[0];
   const activeIng =
     filteredIngredients.find((i) => i.id === selectedIngId) ?? filteredIngredients[0];
+  const activeFavIng =
+    filteredFavorites.find((i) => i.id === selectedFavIngId) ?? filteredFavorites[0];
 
   const previewMacros = useMemo(() => {
     if (logMode === 'meal' && activeMeal) {
@@ -347,6 +288,15 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       };
     }
     const mult = Math.max(0.01, Number(customServings) || 1);
+    if (!quickManualMode && activeFavIng) {
+      const m = getIngredientServingMacros(activeFavIng, mult);
+      return {
+        netCarbs: m.netCarbs,
+        protein: m.protein,
+        fat: m.fat,
+        calories: m.calories,
+      };
+    }
     const tc = roundMacro(Math.max(0, Number(customTotalCarbs) || 0) * mult);
     const rawFb = roundMacro(Math.max(0, Number(customFiber) || 0) * mult);
     const fb = roundMacro(Math.max(0, Math.min(tc, rawFb)));
@@ -363,6 +313,8 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     activeIng,
     ingQty,
     ingUnit,
+    quickManualMode,
+    activeFavIng,
     customServings,
     customTotalCarbs,
     customFiber,
@@ -402,6 +354,8 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     setLogMode(mode);
     setMealSearch('');
     setIngredientSearch('');
+    setFavSearch('');
+    setQuickManualMode(favoriteIngredients.length === 0 && mode === 'custom');
     if (!selectedMealId && allAvailableMeals.length > 0) {
       setSelectedMealId(allAvailableMeals[0].id);
     }
@@ -410,103 +364,55 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
       setIngUnit(ingredients[0].defaultUnit || 'g');
       setIngQty(ingredients[0].defaultUnit === 'g' ? '100' : '1');
     }
-    setLabelScanNote(null);
+    if (!selectedFavIngId && favoriteIngredients.length > 0) {
+      setSelectedFavIngId(favoriteIngredients[0].id);
+    }
     setFormError(null);
     setCustomServings('1');
+    setSaveAsSharedFav(false);
     setModalOpen(true);
   };
 
-  const applyQuickItemToForm = (item: QuickItem) => {
-    const isOwn = quickItems.some((q) => q.id === item.id);
-    setSelectedQuickItemId(item.id);
-    setCustomName(item.name);
-    setCustomServingNote(item.servingNote || '1 serving');
-    setCustomServings('1');
-    setCustomCals(String(item.calories));
-    setCustomProtein(String(item.protein));
-    setCustomFat(String(item.fat));
-    setCustomTotalCarbs(String(item.totalCarbs));
-    setCustomFiber(String(item.fiber));
-    setSaveAsQuickItem(false);
-    setSaveShareQuickItem(false);
-    setLabelScanNote(
-      isOwn
-        ? `Loaded saved quick item "${item.name}" (${item.servingNote})`
-        : `Loaded shared quick item "${item.name}" by ${item.authorName || 'Community'} (${item.servingNote})`
-    );
-  };
-
-  const handleLabelUploadInQuickEntry = async (
-    e: React.ChangeEvent<HTMLInputElement>
+  const openIngredientForm = (
+    opts: {
+      edit?: Ingredient | null;
+      mode?: 'barcode' | 'label' | null;
+      defaultFav?: boolean;
+    } = {}
   ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    setFormError(null);
-    setLabelScanNote(null);
-    setLabelScanning(true);
-    try {
-      const { base64, mimeType } = await prepareImageForUpload(file);
-      const parsed = await onParseNutritionLabel(base64, mimeType);
-      setSelectedQuickItemId(0);
-      setCustomName(parsed.name);
-      setCustomServingNote(parsed.servingSize || '1 serving');
-      setCustomServings('1');
-      setCustomCals(String(parsed.calories));
-      setCustomProtein(String(parsed.protein));
-      setCustomFat(String(parsed.fat));
-      setCustomTotalCarbs(String(parsed.totalCarbs));
-      setCustomFiber(String(parsed.fiber));
-      setSaveAsQuickItem(true);
-      setLabelScanNote(
-        `Scanned label (${parsed.servingSize}): ${parsed.netCarbs}g net carbs, ${parsed.calories} kcal. Review and save!`
-      );
-    } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Unable to scan nutrition label.');
-    } finally {
-      setLabelScanning(false);
-    }
+    setEditingIng(opts.edit ?? null);
+    setIngFormMode(opts.mode ?? null);
+    setIngFormDefaultFav(opts.defaultFav ?? true);
+    setIngFormOpen(true);
   };
 
-  const handleBarcodeDetectedForQuick = async (code: string) => {
-    const result = await onLookupBarcode(code);
-    const servingLabel = result.servingSize || '100 g';
-    const macros = result.servingMacros ?? {
-      calories: result.caloriesPer100g,
-      protein: result.proteinPer100g,
-      fat: result.fatPer100g,
-      totalCarbs: result.totalCarbsPer100g,
-      fiber: result.fiberPer100g,
-      netCarbs: result.netCarbsPer100g,
-    };
-
-    if (barcodeTarget === 'quick_manager') {
-      setQiError(null);
-      setQiName(result.matchedName);
-      setQiServing(servingLabel);
-      setQiCals(String(macros.calories));
-      setQiProtein(String(macros.protein));
-      setQiFat(String(macros.fat));
-      setQiCarbs(String(macros.totalCarbs));
-      setQiFiber(String(macros.fiber));
-      return;
+  const handleSaveFromModal = async (
+    payload: IngredientPayload,
+    editId?: number
+  ): Promise<Ingredient> => {
+    const saved = await onSaveIngredient(payload, editId);
+    if (saved.isFavorite) {
+      setSelectedFavIngId(saved.id);
+      setQuickManualMode(false);
     }
+    setSelectedIngId(saved.id);
+    setIngUnit(saved.defaultUnit || 'g');
+    setIngQty(saved.defaultUnit === 'g' ? '100' : '1');
+    return saved;
+  };
 
-    setFormError(null);
-    setSelectedQuickItemId(0);
-    setCustomName(result.matchedName);
-    setCustomServingNote(servingLabel);
-    setCustomServings('1');
-    setCustomCals(String(macros.calories));
-    setCustomProtein(String(macros.protein));
-    setCustomFat(String(macros.fat));
-    setCustomTotalCarbs(String(macros.totalCarbs));
-    setCustomFiber(String(macros.fiber));
-    setSaveAsQuickItem(true);
-    setLabelScanNote(
-      `Scanned barcode ${code} (${servingLabel}): ${macros.netCarbs}g net carbs, ${macros.calories} kcal. Review and save!`
-    );
+  const handleDeleteFromManager = async (item: Ingredient) => {
+    setIngManagerError(null);
+    setDeletingIngId(item.id);
+    try {
+      await onDeleteIngredient(item.id);
+    } catch (err) {
+      setIngManagerError(
+        err instanceof Error ? err.message : 'Unable to delete ingredient.'
+      );
+    } finally {
+      setDeletingIngId(null);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -534,184 +440,90 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
           notes,
         });
       } else {
-        const cleanName = customName.trim();
-        if (!cleanName) throw new Error('Enter a food name.');
         const servingsCount = Number(customServings);
         if (!Number.isFinite(servingsCount) || servingsCount <= 0) {
           throw new Error('Number of servings must be greater than 0.');
         }
-        const cals = Math.max(0, Number(customCals) || 0);
-        const prot = Math.max(0, Number(customProtein) || 0);
-        const fat = Math.max(0, Number(customFat) || 0);
-        const carbs = Math.max(0, Number(customTotalCarbs) || 0);
-        const fiber = Math.max(0, Number(customFiber) || 0);
 
-        if (saveAsQuickItem) {
-          await onSaveQuickItem({
-            name: cleanName,
-            servingNote: customServingNote.trim() || '1 serving',
-            calories: cals,
-            protein: prot,
-            fat,
-            totalCarbs: carbs,
-            fiber,
-            isShared: allowCommunitySharing ? saveShareQuickItem : false,
+        if (!quickManualMode && activeFavIng) {
+          const unit =
+            activeFavIng.defaultUnit === 'serving' || activeFavIng.defaultUnit === 'piece'
+              ? activeFavIng.defaultUnit
+              : 'serving';
+          await onLogMeal({
+            ingredientId: activeFavIng.id,
+            quantity: servingsCount,
+            unit,
+            mealSlot,
+            logDate: selectedDate,
+            notes,
           });
+        } else {
+          const cleanName = customName.trim();
+          if (!cleanName) {
+            throw new Error('Select a favorite ingredient or enter a food name.');
+          }
+          const cals = Math.max(0, Number(customCals) || 0);
+          const prot = Math.max(0, Number(customProtein) || 0);
+          const fat = Math.max(0, Number(customFat) || 0);
+          const carbs = Math.max(0, Number(customTotalCarbs) || 0);
+          const fiber = Math.max(0, Number(customFiber) || 0);
+
+          if (saveAsSharedFav) {
+            const sLabel = customServingNote.trim() || '1 serving';
+            const parsedGrams = parseServingGrams(sLabel) ?? 100;
+            const created = await onSaveIngredient({
+              name: cleanName,
+              category: 'Packaged / Quick',
+              defaultUnit: 'serving',
+              gramsPerUnit: parsedGrams,
+              servingLabel: sLabel,
+              inputMode: 'serving',
+              calories: cals,
+              protein: prot,
+              fat,
+              totalCarbs: carbs,
+              fiber: Math.min(carbs, fiber),
+              isFavorite: true,
+              isShared: true,
+            });
+            await onLogMeal({
+              ingredientId: created.id,
+              quantity: servingsCount,
+              unit: 'serving',
+              mealSlot,
+              logDate: selectedDate,
+              notes,
+            });
+          } else {
+            const totalCarbsScaled = roundMacro(carbs * servingsCount);
+            const fiberScaled = roundMacro(
+              Math.max(0, Math.min(totalCarbsScaled, roundMacro(fiber * servingsCount)))
+            );
+            await onLogMeal({
+              entryName: cleanName,
+              servings: servingsCount,
+              calories: roundMacro(cals * servingsCount),
+              protein: roundMacro(prot * servingsCount),
+              fat: roundMacro(fat * servingsCount),
+              totalCarbs: totalCarbsScaled,
+              fiber: fiberScaled,
+              mealSlot,
+              logDate: selectedDate,
+              notes,
+            });
+          }
         }
-
-        const totalCarbsScaled = roundMacro(carbs * servingsCount);
-        const fiberScaled = roundMacro(
-          Math.max(0, Math.min(totalCarbsScaled, roundMacro(fiber * servingsCount)))
-        );
-
-        await onLogMeal({
-          entryName: cleanName,
-          servings: servingsCount,
-          calories: roundMacro(cals * servingsCount),
-          protein: roundMacro(prot * servingsCount),
-          fat: roundMacro(fat * servingsCount),
-          totalCarbs: totalCarbsScaled,
-          fiber: fiberScaled,
-          mealSlot,
-          logDate: selectedDate,
-          notes,
-        });
       }
       setModalOpen(false);
       setNotes('');
       setCustomName('');
       setCustomServings('1');
-      setSaveAsQuickItem(false);
-      setSaveShareQuickItem(false);
-      setSelectedQuickItemId(0);
+      setSaveAsSharedFav(false);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to log entry.');
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const resetQuickEditor = () => {
-    setEditingQuickId(null);
-    setQiName('');
-    setQiServing('1 serving');
-    setQiCals('0');
-    setQiProtein('0');
-    setQiFat('0');
-    setQiCarbs('0');
-    setQiFiber('0');
-    setQiShared(false);
-    setQiError(null);
-  };
-
-  const startEditQuickItem = (item: QuickItem) => {
-    setEditingQuickId(item.id);
-    setQiName(item.name);
-    setQiServing(item.servingNote);
-    setQiCals(String(item.calories));
-    setQiProtein(String(item.protein));
-    setQiFat(String(item.fat));
-    setQiCarbs(String(item.totalCarbs));
-    setQiFiber(String(item.fiber));
-    setQiShared(Boolean(item.isShared));
-    setQiError(null);
-  };
-
-  const handleSaveQuickManagerItem = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!qiName.trim()) {
-      setQiError('Enter a name for the quick item.');
-      return;
-    }
-    setQiError(null);
-    setQiSaving(true);
-    try {
-      const payload = {
-        name: qiName.trim(),
-        servingNote: qiServing.trim() || '1 serving',
-        calories: Number(qiCals) || 0,
-        protein: Number(qiProtein) || 0,
-        fat: Number(qiFat) || 0,
-        totalCarbs: Number(qiCarbs) || 0,
-        fiber: Number(qiFiber) || 0,
-        isShared: allowCommunitySharing ? qiShared : false,
-      };
-      if (editingQuickId) {
-        await onUpdateQuickItem(editingQuickId, payload);
-      } else {
-        await onSaveQuickItem(payload);
-      }
-      resetQuickEditor();
-    } catch (err) {
-      setQiError(err instanceof Error ? err.message : 'Could not save quick item.');
-    } finally {
-      setQiSaving(false);
-    }
-  };
-
-  const handleCopyShareCode = async (item: QuickItem) => {
-    if (!item.shareCode) return;
-    try {
-      await navigator.clipboard?.writeText(item.shareCode);
-      setCopiedShareCodeId(item.id);
-      setTimeout(() => {
-        setCopiedShareCodeId((prev) => (prev === item.id ? null : prev));
-      }, 1800);
-    } catch {
-      // Clipboard may be unavailable in restricted contexts
-    }
-  };
-
-  const handleToggleShare = async (item: QuickItem) => {
-    setQiError(null);
-    setTogglingShareId(item.id);
-    try {
-      await onToggleShareQuickItem(item.id, !item.isShared);
-    } catch (err) {
-      setQiError(
-        err instanceof Error ? err.message : 'Could not update quick item sharing.'
-      );
-    } finally {
-      setTogglingShareId(null);
-    }
-  };
-
-  const handleCloneCommunityQuickItem = async (item: QuickItem) => {
-    setQiError(null);
-    setCloningQuickId(item.id);
-    try {
-      await onCloneQuickItem(item.id);
-    } catch (err) {
-      setQiError(
-        err instanceof Error ? err.message : 'Could not save community quick item.'
-      );
-    } finally {
-      setCloningQuickId(null);
-    }
-  };
-
-  const handleLabelUploadInManager = async (
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setQiError(null);
-    setQiScanning(true);
-    try {
-      const { base64, mimeType } = await prepareImageForUpload(file);
-      const parsed = await onParseNutritionLabel(base64, mimeType);
-      setQiName(parsed.name);
-      setQiServing(parsed.servingSize || '1 serving');
-      setQiCals(String(parsed.calories));
-      setQiProtein(String(parsed.protein));
-      setQiFat(String(parsed.fat));
-      setQiCarbs(String(parsed.totalCarbs));
-      setQiFiber(String(parsed.fiber));
-    } catch (err) {
-      setQiError(err instanceof Error ? err.message : 'Unable to scan label.');
-    } finally {
-      setQiScanning(false);
     }
   };
 
@@ -917,13 +729,15 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
           <button
             type="button"
             onClick={() => {
-              resetQuickEditor();
-              setManageQuickOpen(true);
+              setIngManagerError(null);
+              setIngManagerSearch('');
+              setIngManagerTab(favoriteIngredients.length > 0 ? 'favorites' : 'all');
+              setManageIngOpen(true);
             }}
             className="min-h-[44px] px-4 py-2.5 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] hover:bg-[#EDF5EF] text-[#132A20] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
-            <BookmarkCheck className="w-4 h-4 text-[#15803D]" />
-            <span>Quick Items ({quickItems.length})</span>
+            <Star className="w-4 h-4 text-[#CA8A04] fill-[#CA8A04]" />
+            <span>Ingredients ({favoriteIngredients.length}★)</span>
           </button>
 
           <button
@@ -1355,37 +1169,76 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                     </div>
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-[#476355] mb-1">
-                      Ingredient ({filteredIngredients.length} matching)
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-semibold text-[#476355]">
+                        Ingredient ({filteredIngredients.length} matching)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => openIngredientForm({ mode: null, defaultFav: false })}
+                        className="text-xs font-semibold text-[#15803D] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add / Scan</span>
+                      </button>
+                    </div>
                     {ingredients.length === 0 ? (
                       <p className="text-xs text-[#527062] p-3 rounded-xl bg-[#F6FAF7]">
-                        No ingredients available yet. Add a custom ingredient in My Meals or use Quick Entry.
+                        No ingredients available yet. Add one with barcode or label scan above.
                       </p>
                     ) : filteredIngredients.length === 0 ? (
                       <p className="text-xs text-[#527062] p-3 rounded-xl bg-[#F6FAF7]">
                         No ingredients match &ldquo;{ingredientSearch}&rdquo;.
                       </p>
                     ) : (
-                      <select
-                        value={activeIng?.id ?? ''}
-                        onChange={(e) => {
-                          const id = Number(e.target.value);
-                          setSelectedIngId(id);
-                          const found = ingredients.find((i) => i.id === id);
-                          if (found) {
-                            setIngUnit(found.defaultUnit || 'g');
-                            setIngQty(found.defaultUnit === 'g' ? '100' : '1');
-                          }
-                        }}
-                        className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
-                      >
-                        {filteredIngredients.map((i) => (
-                          <option key={i.id} value={i.id}>
-                            {i.name} ({i.category})
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={activeIng?.id ?? ''}
+                          onChange={(e) => {
+                            const id = Number(e.target.value);
+                            setSelectedIngId(id);
+                            const found = ingredients.find((i) => i.id === id);
+                            if (found) {
+                              setIngUnit(found.defaultUnit || 'g');
+                              setIngQty(found.defaultUnit === 'g' ? '100' : '1');
+                            }
+                          }}
+                          className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
+                        >
+                          {filteredIngredients.map((i) => (
+                            <option key={i.id} value={i.id}>
+                              {i.isFavorite ? '★ ' : ''}{i.name} ({i.category})
+                            </option>
+                          ))}
+                        </select>
+                        {activeIng && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onToggleFavoriteIngredient(activeIng.id, !activeIng.isFavorite)
+                            }
+                            aria-label={
+                              activeIng.isFavorite
+                                ? `Remove ${activeIng.name} from favorites`
+                                : `Tag ${activeIng.name} as favorite`
+                            }
+                            title={
+                              activeIng.isFavorite
+                                ? 'Favorited (shown in Quick Entry)'
+                                : 'Star to show in Quick Entry'
+                            }
+                            className={`min-h-[44px] min-w-[44px] rounded-xl border flex items-center justify-center shrink-0 cursor-pointer ${
+                              activeIng.isFavorite
+                                ? 'bg-[#FEF9C3] border-[#FDE047] text-[#CA8A04]'
+                                : 'bg-[#F6FAF7] border-[#D4E2D7] text-[#6B8779] hover:text-[#CA8A04]'
+                            }`}
+                          >
+                            <Star
+                              className={`w-4 h-4 ${activeIng.isFavorite ? 'fill-[#CA8A04]' : ''}`}
+                            />
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                   <div className="grid grid-cols-2 gap-3">
@@ -1417,6 +1270,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                         <option value="tsp">tsp</option>
                         <option value="cup">cup</option>
                         <option value="piece">piece</option>
+                        <option value="serving">serving</option>
                       </select>
                     </div>
                   </div>
@@ -1425,195 +1279,209 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
 
               {logMode === 'custom' && (
                 <div className="space-y-3">
-                  {/* Saved Quick Items Picker + Barcode & Label Photo Scan */}
+                  {/* Action bar: Barcode / Label Scan / Manage Shared Ingredients */}
                   <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4]">
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setBarcodeTarget('quick_entry')}
+                        onClick={() => openIngredientForm({ mode: 'barcode', defaultFav: true })}
                         className="min-h-[38px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                       >
                         <ScanBarcode className="w-3.5 h-3.5" />
                         <span>Scan Barcode</span>
                       </button>
 
-                      <label className="min-h-[38px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                        {labelScanning ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>Reading Label...</span>
-                          </>
-                        ) : (
-                          <>
-                            <Camera className="w-3.5 h-3.5" />
-                            <span>Scan Nutrition Label</span>
-                          </>
-                        )}
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,image/webp,image/*"
-                          capture="environment"
-                          disabled={labelScanning}
-                          onChange={handleLabelUploadInQuickEntry}
-                          className="hidden"
-                        />
-                      </label>
+                      <button
+                        type="button"
+                        onClick={() => openIngredientForm({ mode: 'label', defaultFav: true })}
+                        className="min-h-[38px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>Scan Label</span>
+                      </button>
                     </div>
 
                     <button
                       type="button"
                       onClick={() => {
-                        resetQuickEditor();
-                        setManageQuickOpen(true);
+                        setIngManagerError(null);
+                        setIngManagerTab('all');
+                        setManageIngOpen(true);
                       }}
                       className="min-h-[38px] px-3 rounded-lg border border-[#D4E2D7] bg-white hover:bg-[#EDF5EF] text-xs font-semibold text-[#132A20] inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      <BookmarkCheck className="w-3.5 h-3.5 text-[#15803D]" />
-                      <span>Edit Quick Items ({quickItems.length})</span>
+                      <Star className="w-3.5 h-3.5 text-[#CA8A04] fill-[#CA8A04]" />
+                      <span>Manage ({favoriteIngredients.length}★)</span>
                     </button>
                   </div>
 
-                  {(quickItems.length > 0 || communityOnlyQuickItems.length > 0) && (
-                    <div>
-                      <label className="block text-xs font-semibold text-[#476355] mb-1">
-                        Saved Quick Items
-                      </label>
-                      <select
-                        value={selectedQuickItemId || ''}
-                        onChange={(e) => {
-                          const id = Number(e.target.value);
-                          if (!id) {
-                            setSelectedQuickItemId(0);
-                            return;
-                          }
-                          const found = [...quickItems, ...communityOnlyQuickItems].find(
-                            (q) => q.id === id
-                          );
-                          if (found) applyQuickItemToForm(found);
-                        }}
-                        className="w-full min-h-[42px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
-                      >
-                        <option value="">-- Choose a saved quick item (optional) --</option>
-                        {quickItems.length > 0 && (
-                          <optgroup label="My Quick Items">
-                            {quickItems.map((q) => (
-                              <option key={q.id} value={q.id}>
-                                {q.name} · {q.netCarbs}g net · {q.calories} kcal ({q.servingNote})
-                                {q.isShared ? ' · Shared' : ''}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {communityOnlyQuickItems.length > 0 && (
-                          <optgroup label="Shared by Community">
-                            {communityOnlyQuickItems.map((q) => (
-                              <option key={q.id} value={q.id}>
-                                {q.name} · {q.netCarbs}g net · {q.calories} kcal ({q.servingNote}) — by {q.authorName || 'Member'}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                      </select>
-                    </div>
-                  )}
-
-                  {labelScanNote && (
-                    <p className="text-xs font-medium text-[#15803D] bg-[#EDF5EF] border border-[#A7D7B8] rounded-xl px-3 py-2 flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                      <span>{labelScanNote}</span>
-                    </p>
-                  )}
-
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-semibold text-[#476355] mb-1">
-                        Food Name
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="e.g. Iced Matcha with Heavy Cream"
-                        value={customName}
-                        onChange={(e) => setCustomName(e.target.value)}
-                        className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-[#476355] mb-1">
-                        Serving Label
-                      </label>
-                      <input
-                        type="text"
-                        placeholder="1 serving"
-                        value={customServingNote}
-                        onChange={(e) => setCustomServingNote(e.target.value)}
-                        className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex items-center justify-between text-[11px] text-[#527062]">
-                    <span className="font-semibold text-[#476355]">
-                      Macros per 1 serving ({customServingNote || '1 serving'})
+                  {/* Mode Switch: Favorite Ingredients vs One-off Manual */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#476355]">
+                      {quickManualMode
+                        ? 'One-off custom macros'
+                        : `Favorite Ingredients (${favoriteIngredients.length})`}
                     </span>
-                    {Number(customServings) > 0 && Math.abs(Number(customServings) - 1) > 0.001 && (
-                      <span className="font-mono font-semibold text-[#15803D]">
-                        Consuming ×{Number(customServings)} servings
-                      </span>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setQuickManualMode((prev) => !prev)}
+                      className="text-xs font-semibold text-[#15803D] hover:underline cursor-pointer"
+                    >
+                      {quickManualMode
+                        ? 'Pick from Favorites instead'
+                        : 'Enter one-off macros manually'}
+                    </button>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#476355] mb-1">Calories</label>
-                      <input type="number" step="any" min="0" value={customCals} onChange={(e) => setCustomCals(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#476355] mb-1">Protein (g)</label>
-                      <input type="number" step="any" min="0" value={customProtein} onChange={(e) => setCustomProtein(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fat (g)</label>
-                      <input type="number" step="any" min="0" value={customFat} onChange={(e) => setCustomFat(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#476355] mb-1">Total Carbs (g)</label>
-                      <input type="number" step="any" min="0" value={customTotalCarbs} onChange={(e) => setCustomTotalCarbs(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fiber (g)</label>
-                      <input type="number" step="any" min="0" value={customFiber} onChange={(e) => setCustomFiber(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
-                    </div>
-                  </div>
+                  {!quickManualMode ? (
+                    favoriteIngredients.length === 0 ? (
+                      <div className="p-4 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] text-center space-y-2.5">
+                        <Star className="w-6 h-6 text-[#CA8A04] mx-auto" />
+                        <p className="text-xs text-[#476355]">
+                          No favorite ingredients tagged yet. Star foods in the shared list or add one with a barcode or nutrition label scan.
+                        </p>
+                        <div className="flex flex-wrap items-center justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setIngManagerTab('all');
+                              setManageIngOpen(true);
+                            }}
+                            className="min-h-[36px] px-3 rounded-lg bg-[#15803D] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Pick Favorites from List
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openIngredientForm({ defaultFav: true })}
+                            className="min-h-[36px] px-3 rounded-lg border border-[#D4E2D7] bg-white text-[#132A20] text-xs font-semibold cursor-pointer"
+                          >
+                            Add New Ingredient
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <div className="relative">
+                          <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="text"
+                            placeholder="Filter favorite ingredients..."
+                            value={favSearch}
+                            onChange={(e) => setFavSearch(e.target.value)}
+                            className="w-full min-h-[40px] pl-9 pr-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                          />
+                        </div>
 
-                  <div className="p-3 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] space-y-2.5">
-                    <label className="flex items-center gap-2.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={saveAsQuickItem}
-                        onChange={(e) => {
-                          setSaveAsQuickItem(e.target.checked);
-                          if (!e.target.checked) setSaveShareQuickItem(false);
-                        }}
-                        className="w-4 h-4 accent-[#15803D]"
-                      />
-                      <span className="text-xs font-semibold text-[#132A20]">
-                        Save this item for future quick adds
-                      </span>
-                    </label>
-                    {saveAsQuickItem && allowCommunitySharing && (
-                      <label className="flex items-center gap-2.5 pl-6 cursor-pointer">
+                        {filteredFavorites.length === 0 ? (
+                          <p className="text-xs text-[#527062] p-3 rounded-xl bg-[#F6FAF7]">
+                            No favorites match &ldquo;{favSearch}&rdquo;.
+                          </p>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <select
+                              value={activeFavIng?.id ?? ''}
+                              onChange={(e) => setSelectedFavIngId(Number(e.target.value))}
+                              className="flex-1 min-w-0 min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm text-[#132A20]"
+                            >
+                              {filteredFavorites.map((item) => {
+                                const srv = getIngredientServingMacros(item, 1);
+                                return (
+                                  <option key={item.id} value={item.id}>
+                                    {item.name} · {srv.netCarbs}g net · {srv.calories} kcal ({formatIngredientServing(item)})
+                                  </option>
+                                );
+                              })}
+                            </select>
+                            {activeFavIng && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onToggleFavoriteIngredient(activeFavIng.id, false)
+                                }
+                                title="Remove from Quick Entry favorites"
+                                aria-label={`Unfavorite ${activeFavIng.name}`}
+                                className="min-h-[44px] min-w-[44px] rounded-xl border border-[#FDE047] bg-[#FEF9C3] text-[#CA8A04] flex items-center justify-center shrink-0 cursor-pointer"
+                              >
+                                <Star className="w-4 h-4 fill-[#CA8A04]" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {activeFavIng && (
+                          <p className="text-[11px] text-[#527062] px-1">
+                            Serving: <span className="font-semibold text-[#132A20]">{formatIngredientServing(activeFavIng)}</span> ·
+                            Scaled by <span className="font-mono font-semibold text-[#15803D]">×{Number(customServings) || 1}</span>
+                          </p>
+                        )}
+                      </div>
+                    )
+                  ) : (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                        <div className="sm:col-span-2">
+                          <label className="block text-xs font-semibold text-[#476355] mb-1">
+                            Food Name
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Iced Matcha with Heavy Cream"
+                            value={customName}
+                            onChange={(e) => setCustomName(e.target.value)}
+                            className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-xs font-semibold text-[#476355] mb-1">
+                            Serving Label
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="1 serving"
+                            value={customServingNote}
+                            onChange={(e) => setCustomServingNote(e.target.value)}
+                            className="w-full min-h-[44px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#476355] mb-1">Calories</label>
+                          <input type="number" step="any" min="0" value={customCals} onChange={(e) => setCustomCals(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#476355] mb-1">Protein (g)</label>
+                          <input type="number" step="any" min="0" value={customProtein} onChange={(e) => setCustomProtein(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fat (g)</label>
+                          <input type="number" step="any" min="0" value={customFat} onChange={(e) => setCustomFat(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#476355] mb-1">Total Carbs (g)</label>
+                          <input type="number" step="any" min="0" value={customTotalCarbs} onChange={(e) => setCustomTotalCarbs(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fiber (g)</label>
+                          <input type="number" step="any" min="0" value={customFiber} onChange={(e) => setCustomFiber(e.target.value)} className="w-full min-h-[40px] px-2.5 rounded-lg border border-[#D4E2D7] font-mono text-sm tabular-nums" />
+                        </div>
+                      </div>
+
+                      <label className="flex items-center gap-2.5 p-3 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] cursor-pointer">
                         <input
                           type="checkbox"
-                          checked={saveShareQuickItem}
-                          onChange={(e) => setSaveShareQuickItem(e.target.checked)}
+                          checked={saveAsSharedFav}
+                          onChange={(e) => setSaveAsSharedFav(e.target.checked)}
                           className="w-4 h-4 accent-[#15803D]"
                         />
-                        <span className="text-xs font-medium text-[#476355]">
-                          Share this quick entry with other users
+                        <span className="text-xs font-semibold text-[#132A20]">
+                          Save to shared Ingredients list & tag as Favorite
                         </span>
                       </label>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1641,7 +1509,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={submitting || labelScanning}
+                  disabled={submitting || (logMode === 'custom' && !quickManualMode && !activeFavIng)}
                   className="min-h-[44px] px-5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
                 >
                   {submitting ? 'Logging...' : 'Save to Daily Log'}
@@ -1652,371 +1520,212 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
         </div>
       )}
 
-      {/* Manage Saved Quick Items Modal */}
-      {manageQuickOpen && (
+      {/* Unified Shared Ingredients & Quick Entry Favorites Manager Modal */}
+      {manageIngOpen && (
         <div
           className="fixed inset-0 z-[55] bg-black/45 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Manage saved quick items"
+          aria-label="Manage shared ingredients and favorites"
         >
-          <div className="bg-white w-full sm:max-w-2xl rounded-t-3xl sm:rounded-3xl border border-[#E2EBE4] p-6 max-h-[90vh] overflow-y-auto space-y-5">
+          <div className="bg-white w-full sm:max-w-2xl rounded-t-3xl sm:rounded-3xl border border-[#E2EBE4] p-6 max-h-[90vh] overflow-y-auto space-y-4">
             <div className="flex items-center justify-between pb-3 border-b border-[#EDF5EF]">
               <div>
                 <h3 className="font-display text-xl font-bold text-[#132A20]">
-                  Saved Quick Items
+                  Shared Ingredients & Favorites
                 </h3>
                 <p className="text-xs text-[#527062]">
-                  Reusable snacks, drinks, and scanned label items you log without building a recipe.
+                  One shared list for meals and daily logs. Star any ingredient to show it in Quick Entry.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setManageQuickOpen(false)}
+                onClick={() => setManageIngOpen(false)}
                 className="min-h-[40px] min-w-[40px] rounded-xl flex items-center justify-center text-[#527062] hover:bg-[#F6FAF7] cursor-pointer"
-                aria-label="Close quick items manager"
+                aria-label="Close ingredients manager"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form
-              onSubmit={handleSaveQuickManagerItem}
-              className="p-4 rounded-2xl bg-[#F6FAF7] border border-[#E2EBE4] space-y-3"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-bold text-[#132A20]">
-                  {editingQuickId ? 'Edit Quick Item' : 'Add New Quick Item'}
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setBarcodeTarget('quick_manager')}
-                    className="min-h-[34px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <ScanBarcode className="w-3.5 h-3.5" />
-                    <span>Scan Barcode</span>
-                  </button>
-                  <label className="min-h-[34px] px-3 rounded-lg bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                    {qiScanning ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>Scanning...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Camera className="w-3.5 h-3.5" />
-                        <span>Scan Nutrition Label</span>
-                      </>
-                    )}
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp,image/*"
-                      capture="environment"
-                      disabled={qiScanning}
-                      onChange={handleLabelUploadInManager}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">
-                    Item Name
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. Protein Shake"
-                    value={qiName}
-                    onChange={(e) => setQiName(e.target.value)}
-                    className="w-full min-h-[40px] px-3 rounded-lg border border-[#D4E2D7] bg-white text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">
-                    Serving Size
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="1 bottle"
-                    value={qiServing}
-                    onChange={(e) => setQiServing(e.target.value)}
-                    className="w-full min-h-[40px] px-3 rounded-lg border border-[#D4E2D7] bg-white text-sm"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">Calories</label>
-                  <input type="number" step="any" min="0" value={qiCals} onChange={(e) => setQiCals(e.target.value)} className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">Protein (g)</label>
-                  <input type="number" step="any" min="0" value={qiProtein} onChange={(e) => setQiProtein(e.target.value)} className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fat (g)</label>
-                  <input type="number" step="any" min="0" value={qiFat} onChange={(e) => setQiFat(e.target.value)} className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">Carbs (g)</label>
-                  <input type="number" step="any" min="0" value={qiCarbs} onChange={(e) => setQiCarbs(e.target.value)} className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs" />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">Fiber (g)</label>
-                  <input type="number" step="any" min="0" value={qiFiber} onChange={(e) => setQiFiber(e.target.value)} className="w-full min-h-[38px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs" />
-                </div>
-              </div>
-
-              {allowCommunitySharing && (
-                <label className="flex items-center gap-2.5 pt-1 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={qiShared}
-                    onChange={(e) => setQiShared(e.target.checked)}
-                    className="w-4 h-4 accent-[#15803D]"
-                  />
-                  <span className="text-xs font-semibold text-[#132A20]">
-                    Share with other users in Community Library
-                  </span>
-                </label>
-              )}
-
-              {qiError && (
-                <p role="alert" className="text-xs font-medium text-[#DC2626]">{qiError}</p>
-              )}
-
-              <div className="flex items-center justify-end gap-2">
-                {editingQuickId && (
-                  <button
-                    type="button"
-                    onClick={resetQuickEditor}
-                    className="min-h-[38px] px-3 rounded-lg border border-[#D4E2D7] bg-white text-xs font-semibold text-[#476355] cursor-pointer"
-                  >
-                    Cancel Edit
-                  </button>
-                )}
+            <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#F6FAF7] border border-[#E2EBE4]">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
-                  type="submit"
-                  disabled={qiSaving || qiScanning}
-                  className="min-h-[38px] px-4 rounded-lg bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  type="button"
+                  onClick={() => openIngredientForm({ mode: 'barcode', defaultFav: true })}
+                  className="min-h-[38px] px-3 rounded-xl bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                 >
-                  {qiSaving
-                    ? 'Saving...'
-                    : editingQuickId
-                      ? 'Update Quick Item'
-                      : 'Add Quick Item'}
+                  <ScanBarcode className="w-3.5 h-3.5" />
+                  <span>Scan Barcode</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openIngredientForm({ mode: 'label', defaultFav: true })}
+                  className="min-h-[38px] px-3 rounded-xl bg-white hover:bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Read Nutrition Label</span>
                 </button>
               </div>
-            </form>
-
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold uppercase tracking-wide text-[#476355]">
-                  My Quick Items ({quickItems.length})
-                </h4>
-              </div>
-
-              {quickItems.length === 0 ? (
-                <p className="text-sm text-[#527062] text-center py-5">
-                  No saved quick items yet. Add one above or check &ldquo;Save this item for future quick adds&rdquo; in Quick Entry.
-                </p>
-              ) : (
-                <div className="divide-y divide-[#EDF5EF]">
-                  {quickItems.map((item) => {
-                    const isSharingBusy = togglingShareId === item.id;
-                    const shareDisabled =
-                      isSharingBusy || (!item.isShared && !allowCommunitySharing);
-                    return (
-                      <div
-                        key={item.id}
-                        className="py-3 flex flex-wrap items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="text-sm font-semibold text-[#132A20] truncate">
-                              {item.name}{' '}
-                              <span className="text-xs font-normal text-[#527062]">
-                                ({item.servingNote})
-                              </span>
-                            </p>
-                            {item.isShared && item.shareCode && (
-                              <button
-                                type="button"
-                                onClick={() => handleCopyShareCode(item)}
-                                title="Copy share code"
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EDF5EF] border border-[#A7D7B8] text-[11px] font-mono font-semibold text-[#15803D] hover:bg-[#DCFCE7] cursor-pointer"
-                              >
-                                <span>{item.shareCode}</span>
-                                <Copy className="w-3 h-3" />
-                                {copiedShareCodeId === item.id && (
-                                  <span className="font-sans text-[10px]">Copied</span>
-                                )}
-                              </button>
-                            )}
-                            {item.isShared && (item.cloneCount ?? 0) > 0 && (
-                              <span className="text-[11px] text-[#527062]">
-                                · Saved by {item.cloneCount}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs font-mono text-[#527062] tabular-nums">
-                            {item.netCarbs}g net · {item.protein}g P · {item.fat}g F · {item.calories} kcal
-                          </p>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              applyQuickItemToForm(item);
-                              setManageQuickOpen(false);
-                              openModal(mealSlot, 'custom');
-                              setCustomName(item.name);
-                              setCustomServingNote(item.servingNote || '1 serving');
-                              setCustomCals(String(item.calories));
-                              setCustomProtein(String(item.protein));
-                              setCustomFat(String(item.fat));
-                              setCustomTotalCarbs(String(item.totalCarbs));
-                              setCustomFiber(String(item.fiber));
-                            }}
-                            className="min-h-[38px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold cursor-pointer"
-                          >
-                            Use
-                          </button>
-                          {(allowCommunitySharing || item.isShared) && (
-                            <button
-                              type="button"
-                              disabled={shareDisabled}
-                              onClick={() => handleToggleShare(item)}
-                              title={
-                                item.isShared
-                                  ? 'Shared with community (click to make private)'
-                                  : 'Private (click to share with community)'
-                              }
-                              aria-label={
-                                item.isShared
-                                  ? `Make ${item.name} private`
-                                  : `Share ${item.name} with community`
-                              }
-                              className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
-                                item.isShared
-                                  ? 'border-[#A7D7B8] bg-[#EDF5EF] text-[#15803D] hover:bg-[#DCFCE7]'
-                                  : 'border-[#D4E2D7] bg-white text-[#476355] hover:bg-[#F6FAF7]'
-                              }`}
-                            >
-                              {isSharingBusy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : item.isShared ? (
-                                <Globe className="w-3.5 h-3.5" />
-                              ) : (
-                                <Lock className="w-3.5 h-3.5" />
-                              )}
-                              <span className="hidden sm:inline">
-                                {item.isShared ? 'Shared' : 'Share'}
-                              </span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => startEditQuickItem(item)}
-                            aria-label={`Edit ${item.name}`}
-                            className="min-h-[38px] min-w-[38px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:bg-[#F6FAF7] cursor-pointer"
-                          >
-                            <Edit3 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onDeleteQuickItem(item.id)}
-                            aria-label={`Delete ${item.name}`}
-                            className="min-h-[38px] min-w-[38px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              <button
+                type="button"
+                onClick={() => openIngredientForm({ defaultFav: true })}
+                className="min-h-[38px] px-3.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Ingredient</span>
+              </button>
             </div>
 
-            {communityOnlyQuickItems.length > 0 && (
-              <div className="pt-3 border-t border-[#EDF5EF] space-y-2">
-                <div className="flex items-center gap-1.5">
-                  <Share2 className="w-3.5 h-3.5 text-[#15803D]" />
-                  <h4 className="text-xs font-bold uppercase tracking-wide text-[#476355]">
-                    Shared by Community ({communityOnlyQuickItems.length})
-                  </h4>
-                </div>
-                <div className="divide-y divide-[#EDF5EF]">
-                  {communityOnlyQuickItems.map((item) => {
-                    const isCloning = cloningQuickId === item.id;
-                    return (
-                      <div
-                        key={item.id}
-                        className="py-3 flex flex-wrap items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <p className="text-sm font-semibold text-[#132A20] truncate">
-                              {item.name}{' '}
-                              <span className="text-xs font-normal text-[#527062]">
-                                ({item.servingNote})
-                              </span>
-                            </p>
-                            {item.shareCode && (
-                              <span className="px-2 py-0.5 rounded-md bg-[#F6FAF7] border border-[#E2EBE4] text-[11px] font-mono text-[#476355]">
-                                {item.shareCode}
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs font-mono text-[#527062] tabular-nums">
-                            {item.netCarbs}g net · {item.protein}g P · {item.fat}g F · {item.calories} kcal
-                            <span className="font-sans"> · by {item.authorName || 'Member'}</span>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  placeholder="Search name, category, author, or barcode..."
+                  value={ingManagerSearch}
+                  onChange={(e) => setIngManagerSearch(e.target.value)}
+                  className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setIngManagerTab('favorites')}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer ${
+                    ingManagerTab === 'favorites'
+                      ? 'bg-white text-[#854D0E] shadow-xs'
+                      : 'text-[#527062]'
+                  }`}
+                >
+                  <Star className="w-3.5 h-3.5 text-[#CA8A04] fill-[#CA8A04]" />
+                  <span>Favorites ({favoriteIngredients.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIngManagerTab('all')}
+                  className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                    ingManagerTab === 'all'
+                      ? 'bg-white text-[#132A20] shadow-xs'
+                      : 'text-[#527062]'
+                  }`}
+                >
+                  All ({ingredients.length})
+                </button>
+              </div>
+            </div>
+
+            {ingManagerError && (
+              <p role="alert" className="text-xs font-medium text-[#DC2626] bg-[#FEF2F2] border border-[#FECACA] rounded-xl px-3 py-2">
+                {ingManagerError}
+              </p>
+            )}
+
+            {managerIngredients.length === 0 ? (
+              <p className="text-sm text-[#527062] text-center py-6">
+                {ingManagerTab === 'favorites'
+                  ? 'No favorite ingredients yet. Switch to All and tap the star on any ingredient, or scan a barcode/label above.'
+                  : 'No shared ingredients match your search.'}
+              </p>
+            ) : (
+              <div className="divide-y divide-[#EDF5EF] max-h-[50vh] overflow-y-auto pr-1">
+                {managerIngredients.map((item) => {
+                  const srv = getIngredientServingMacros(item, 1);
+                  const srvLabel = formatIngredientServing(item);
+                  return (
+                    <div
+                      key={item.id}
+                      className="py-3 flex flex-wrap items-center justify-between gap-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onToggleFavoriteIngredient(item.id, !item.isFavorite)
+                          }
+                          aria-label={
+                            item.isFavorite
+                              ? `Unfavorite ${item.name}`
+                              : `Favorite ${item.name}`
+                          }
+                          title={
+                            item.isFavorite
+                              ? 'Favorited (shown in Quick Entry)'
+                              : 'Star to show in Quick Entry'
+                          }
+                          className={`min-h-[38px] min-w-[38px] rounded-xl border flex items-center justify-center shrink-0 cursor-pointer ${
+                            item.isFavorite
+                              ? 'bg-[#FEF9C3] border-[#FDE047] text-[#CA8A04]'
+                              : 'bg-[#F6FAF7] border-[#E2EBE4] text-[#94A89C] hover:text-[#CA8A04]'
+                          }`}
+                        >
+                          <Star
+                            className={`w-4 h-4 ${item.isFavorite ? 'fill-[#CA8A04]' : ''}`}
+                          />
+                        </button>
+                        <div className="min-w-0">
+                          <p className="text-sm font-semibold text-[#132A20] truncate">
+                            {item.name}{' '}
+                            <span className="text-xs font-normal text-[#527062]">
+                              ({srvLabel})
+                            </span>
+                          </p>
+                          <p className="text-xs font-mono text-[#527062] tabular-nums truncate">
+                            {srv.netCarbs}g net · {srv.protein}g P · {srv.fat}g F · {srv.calories} kcal
+                            <span className="font-sans"> · {item.category} · by {item.authorName || 'SnapCarb'}</span>
                           </p>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              applyQuickItemToForm(item);
-                              setManageQuickOpen(false);
-                              openModal(mealSlot, 'custom');
-                              setCustomName(item.name);
-                              setCustomServingNote(item.servingNote || '1 serving');
-                              setCustomCals(String(item.calories));
-                              setCustomProtein(String(item.protein));
-                              setCustomFat(String(item.fat));
-                              setCustomTotalCarbs(String(item.totalCarbs));
-                              setCustomFiber(String(item.fiber));
-                            }}
-                            className="min-h-[38px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold cursor-pointer"
-                          >
-                            Use
-                          </button>
-                          <button
-                            type="button"
-                            disabled={isCloning}
-                            onClick={() => handleCloneCommunityQuickItem(item)}
-                            className="min-h-[38px] px-3 rounded-lg border border-[#D4E2D7] bg-white hover:bg-[#F6FAF7] text-[#132A20] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                          >
-                            {isCloning ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5 text-[#15803D]" />
-                            )}
-                            <span>Save to Mine</span>
-                          </button>
-                        </div>
                       </div>
-                    );
-                  })}
-                </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManageIngOpen(false);
+                            setSelectedIngId(item.id);
+                            setIngUnit(item.defaultUnit || 'g');
+                            setIngQty(item.defaultUnit === 'g' ? '100' : '1');
+                            if (item.isFavorite) {
+                              setSelectedFavIngId(item.id);
+                              setQuickManualMode(false);
+                              openModal(mealSlot, 'custom');
+                            } else {
+                              openModal(mealSlot, 'ingredient');
+                            }
+                          }}
+                          className="min-h-[38px] px-3 rounded-lg bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs font-semibold cursor-pointer"
+                        >
+                          Log
+                        </button>
+                        {item.isOwner && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openIngredientForm({ edit: item })}
+                              aria-label={`Edit ${item.name}`}
+                              className="min-h-[38px] min-w-[38px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:bg-[#F6FAF7] cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={deletingIngId === item.id}
+                              onClick={() => handleDeleteFromManager(item)}
+                              aria-label={`Delete ${item.name}`}
+                              className="min-h-[38px] min-w-[38px] rounded-lg border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer disabled:opacity-50"
+                            >
+                              {deletingIngId === item.id ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -2317,10 +2026,20 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
         </div>
       )}
 
-      <BarcodeScannerModal
-        open={barcodeTarget !== null}
-        onClose={() => setBarcodeTarget(null)}
-        onDetected={handleBarcodeDetectedForQuick}
+      <IngredientFormModal
+        open={ingFormOpen}
+        onClose={() => {
+          setIngFormOpen(false);
+          setEditingIng(null);
+          setIngFormMode(null);
+        }}
+        editingIngredient={editingIng}
+        defaultFavorite={ingFormDefaultFav}
+        initialMode={ingFormMode}
+        onSave={handleSaveFromModal}
+        onLookupIngredient={onLookupIngredient}
+        onLookupBarcode={onLookupBarcode}
+        onParseNutritionLabel={onParseNutritionLabel}
       />
     </div>
   );

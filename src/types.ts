@@ -33,12 +33,42 @@ export interface Ingredient {
   category: string;
   defaultUnit: string;
   gramsPerUnit: number;
+  servingLabel?: string;
+  barcode?: string | null;
   caloriesPer100g: number;
   proteinPer100g: number;
   fatPer100g: number;
   totalCarbsPer100g: number;
   fiberPer100g: number;
   isGlobal: boolean;
+  isShared?: boolean;
+  isFavorite?: boolean;
+  isOwner?: boolean;
+  authorName?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface IngredientPayload {
+  name: string;
+  category: string;
+  defaultUnit: string;
+  gramsPerUnit: number;
+  servingLabel?: string;
+  barcode?: string | null;
+  inputMode?: 'per100g' | 'serving';
+  caloriesPer100g?: number;
+  proteinPer100g?: number;
+  fatPer100g?: number;
+  totalCarbsPer100g?: number;
+  fiberPer100g?: number;
+  calories?: number;
+  protein?: number;
+  fat?: number;
+  totalCarbs?: number;
+  fiber?: number;
+  isFavorite?: boolean;
+  isShared?: boolean;
 }
 
 export interface IngredientLookupResult {
