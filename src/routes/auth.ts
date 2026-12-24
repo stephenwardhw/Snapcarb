@@ -11,12 +11,16 @@ import { isSmtpConfigured, sendPasswordResetEmail } from '../lib/mailer.ts';
 import {
   clearSessionCookie,
   createLocalSession,
+  extractRequestSessionToken,
   extractSessionTokenFromCookies,
   generatePasswordResetCode,
   hashPassword,
   hashResetCode,
+  listActiveUserSessions,
   revokeAllUserSessions,
   revokeLocalSession,
+  revokeOtherUserSessions,
+  revokeUserSessionById,
   setSessionCookie,
   verifyCookieCsrf,
   verifyLocalSessionToken,
@@ -316,6 +320,10 @@ authRouter.post('/change-password', requireAuth, async (req: AuthRequest, res) =
       res.status(400).json({ error: 'New password must be at least 8 characters long.' });
       return;
     }
+    if (newPassword.length > 200) {
+      res.status(400).json({ error: 'New password must be 200 characters or fewer.' });
+      return;
+    }
 
     const [user] = await db
       .select()
@@ -363,6 +371,92 @@ authRouter.post('/change-password', requireAuth, async (req: AuthRequest, res) =
   } catch (error) {
     console.error('Password change failed:', error);
     res.status(500).json({ error: 'Unable to update password.' });
+  }
+});
+
+authRouter.get('/sessions', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const currentToken = extractRequestSessionToken(req);
+    const sessions = await listActiveUserSessions(dbUser.id, currentToken);
+    res.json({
+      sessions: sessions.map((s) => ({
+        id: s.id,
+        ipAddress: s.ipAddress,
+        userAgent: s.userAgent,
+        createdAt: s.createdAt ? s.createdAt.toISOString() : null,
+        expiresAt: s.expiresAt.toISOString(),
+        isCurrent: s.isCurrent,
+      })),
+    });
+  } catch (error) {
+    console.error('Failed to list sessions:', error);
+    res.status(500).json({ error: 'Unable to load active sessions.' });
+  }
+});
+
+authRouter.delete('/sessions/:id', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const sessionId = Number(req.params.id);
+    if (!Number.isInteger(sessionId) || sessionId <= 0) {
+      res.status(400).json({ error: 'Invalid session ID.' });
+      return;
+    }
+
+    const currentToken = extractRequestSessionToken(req);
+    const result = await revokeUserSessionById(dbUser.id, sessionId, currentToken);
+    if (!result.revoked) {
+      res.status(404).json({ error: 'Session not found.' });
+      return;
+    }
+
+    if (result.isCurrent) {
+      clearSessionCookie(req, res);
+    }
+
+    await recordAuditEvent({
+      level: 'SECURITY',
+      category: 'AUTH',
+      actorEmail: dbUser.email,
+      ipAddress: extractClientIp(req),
+      message: result.isCurrent
+        ? `User signed out current session #${sessionId}: ${dbUser.email}`
+        : `User revoked session #${sessionId}: ${dbUser.email}`,
+    });
+
+    res.json({ revoked: true, isCurrent: result.isCurrent });
+  } catch (error) {
+    console.error('Failed to revoke session:', error);
+    res.status(500).json({ error: 'Unable to revoke session.' });
+  }
+});
+
+authRouter.post('/sessions/revoke-others', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const currentToken = extractRequestSessionToken(req);
+    if (!currentToken) {
+      res.status(400).json({ error: 'Active session token is required.' });
+      return;
+    }
+
+    const revokedCount = await revokeOtherUserSessions(dbUser.id, currentToken);
+
+    if (revokedCount > 0) {
+      await recordAuditEvent({
+        level: 'SECURITY',
+        category: 'AUTH',
+        actorEmail: dbUser.email,
+        ipAddress: extractClientIp(req),
+        message: `User revoked ${revokedCount} other active session(s): ${dbUser.email}`,
+      });
+    }
+
+    res.json({ revokedCount });
+  } catch (error) {
+    console.error('Failed to revoke other sessions:', error);
+    res.status(500).json({ error: 'Unable to sign out other devices.' });
   }
 });
 

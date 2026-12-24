@@ -2,12 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   Calculator,
   Check,
-  KeyRound,
   Plus,
   Scale,
   Sparkles,
+  User,
 } from 'lucide-react';
-import { authFetch, setLocalSessionToken } from '../lib/firebase.ts';
 import {
   calculateBmi,
   cmToFtIn,
@@ -38,6 +37,7 @@ interface GoalsViewProps {
     notes?: string;
   }) => Promise<void>;
   onDeleteWeightLog: (id: number) => Promise<void>;
+  onOpenProfile?: () => void;
 }
 
 const PRESETS = [
@@ -81,6 +81,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   onUpdateDisplayName,
   onAddWeightLog,
   onDeleteWeightLog,
+  onOpenProfile,
 }) => {
   const [goalStrategy, setGoalStrategy] = useState<GoalStrategyId>(
     (goals.goalStrategy as GoalStrategyId) || 'carb_control'
@@ -145,10 +146,6 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
 
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [pwStatus, setPwStatus] = useState<string | null>(null);
-  const [pwError, setPwError] = useState<string | null>(null);
 
   useEffect(() => {
     const nextUnit: WeightUnit = goals.weightUnit === 'kg' ? 'kg' : 'lbs';
@@ -341,31 +338,6 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
       setWeightError(err instanceof Error ? err.message : 'Unable to save weigh-in.');
     } finally {
       setWeightSaving(false);
-    }
-  };
-
-  const handlePasswordChange = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPwStatus(null);
-    setPwError(null);
-    try {
-      const res = await authFetch('/api/auth/change-password', {
-        method: 'POST',
-        body: JSON.stringify({ currentPassword, newPassword }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setPwError(data.error || 'Could not update password.');
-        return;
-      }
-      if (data.token) {
-        setLocalSessionToken(data.token);
-      }
-      setCurrentPassword('');
-      setNewPassword('');
-      setPwStatus('Password updated in PostgreSQL.');
-    } catch {
-      setPwError('Unable to update password.');
     }
   };
 
@@ -881,54 +853,31 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         />
       </div>
 
-      {/* Password Update */}
-      <form
-        onSubmit={handlePasswordChange}
-        className="bg-white rounded-2xl border border-[#E2EBE4] p-6 space-y-4"
-      >
-        <div className="flex items-center gap-2.5">
-          <KeyRound className="w-4 h-4 text-[#15803D]" />
-          <h3 className="font-display text-lg font-bold text-[#132A20]">
-            Account Password (PostgreSQL)
-          </h3>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-[#476355] mb-1">
-              Current Password (leave blank if setting first password)
-            </label>
-            <input
-              type="password"
-              value={currentPassword}
-              onChange={(e) => setCurrentPassword(e.target.value)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4E2D7] text-sm"
-            />
+      {/* Account & Password Link */}
+      {onOpenProfile && (
+        <div className="bg-white rounded-2xl border border-[#E2EBE4] p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#EDF5EF] text-[#15803D] flex items-center justify-center shrink-0">
+              <User className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-display text-base font-bold text-[#132A20]">
+                Account &amp; Password
+              </h3>
+              <p className="text-xs text-[#527062] mt-0.5">
+                Update your display name, change your password, or manage active devices on your Profile page.
+              </p>
+            </div>
           </div>
-          <div>
-            <label className="block text-xs font-semibold text-[#476355] mb-1">
-              New Password (min 8 characters)
-            </label>
-            <input
-              type="password"
-              required
-              minLength={8}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4E2D7] text-sm"
-            />
-          </div>
-        </div>
-        {pwError && <p className="text-xs font-medium text-[#DC2626]">{pwError}</p>}
-        {pwStatus && <p className="text-xs font-medium text-[#15803D]">{pwStatus}</p>}
-        <div className="flex justify-end">
           <button
-            type="submit"
-            className="min-h-[42px] px-5 rounded-xl bg-[#132A20] hover:bg-[#1E3F31] text-white text-xs font-semibold cursor-pointer"
+            type="button"
+            onClick={onOpenProfile}
+            className="min-h-[42px] px-5 rounded-xl bg-[#132A20] hover:bg-[#1E3F31] text-white text-xs font-semibold shrink-0 cursor-pointer"
           >
-            Update Password
+            Manage Profile
           </button>
         </div>
-      </form>
+      )}
     </div>
   );
 };

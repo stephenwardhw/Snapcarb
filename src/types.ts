@@ -5,6 +5,25 @@ export interface UserProfile {
   displayName: string;
   role: 'user' | 'creator' | 'admin' | string;
   isActive: boolean;
+  createdAt?: string | null;
+  lastActiveAt?: string | null;
+  hasPassword?: boolean;
+}
+
+export interface AccountStats {
+  mealCount: number;
+  logCount: number;
+  createdIngredientCount: number;
+  favoriteCount: number;
+}
+
+export interface ActiveSessionInfo {
+  id: number;
+  ipAddress: string;
+  userAgent: string;
+  createdAt: string | null;
+  expiresAt: string;
+  isCurrent: boolean;
 }
 
 export interface MacroGoals {

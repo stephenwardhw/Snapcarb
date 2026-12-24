@@ -83,17 +83,84 @@ apiRouter.use(requireAuth);
 apiRouter.get('/me', async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
-    const [goal] = await db
-      .select()
-      .from(macroGoals)
-      .where(eq(macroGoals.userId, dbUser.id))
-      .limit(1);
+    const [
+      userRows,
+      goalRows,
+      policyRows,
+      mealCountRows,
+      logCountRows,
+      createdIngredientCountRows,
+      favoriteCountRows,
+    ] = await Promise.all([
+      db
+        .select({
+          id: users.id,
+          uid: users.uid,
+          email: users.email,
+          displayName: users.displayName,
+          role: users.role,
+          isActive: users.isActive,
+          createdAt: users.createdAt,
+          lastActiveAt: users.lastActiveAt,
+          passwordHash: users.passwordHash,
+        })
+        .from(users)
+        .where(eq(users.id, dbUser.id))
+        .limit(1),
+      db
+        .select()
+        .from(macroGoals)
+        .where(eq(macroGoals.userId, dbUser.id))
+        .limit(1),
+      db
+        .select()
+        .from(systemSettings)
+        .where(eq(systemSettings.key, 'app_policy'))
+        .limit(1),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(meals)
+        .where(eq(meals.userId, dbUser.id)),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(dailyLogs)
+        .where(eq(dailyLogs.userId, dbUser.id)),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(ingredients)
+        .where(eq(ingredients.createdByUserId, dbUser.id)),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(userIngredientFavorites)
+        .where(eq(userIngredientFavorites.userId, dbUser.id)),
+    ]);
 
-    const policyRows = await db
-      .select()
-      .from(systemSettings)
-      .where(eq(systemSettings.key, 'app_policy'))
-      .limit(1);
+    const userRow = userRows[0];
+    const safeUser = userRow
+      ? {
+          id: userRow.id,
+          uid: userRow.uid,
+          email: userRow.email,
+          displayName: userRow.displayName,
+          role: userRow.role,
+          isActive: userRow.isActive,
+          createdAt: userRow.createdAt?.toISOString() ?? null,
+          lastActiveAt: userRow.lastActiveAt?.toISOString() ?? null,
+          hasPassword: Boolean(userRow.passwordHash),
+        }
+      : {
+          id: dbUser.id,
+          uid: dbUser.uid,
+          email: dbUser.email,
+          displayName: dbUser.displayName,
+          role: dbUser.role,
+          isActive: dbUser.isActive,
+          createdAt: null,
+          lastActiveAt: null,
+          hasPassword: false,
+        };
+
+    const goal = goalRows[0];
 
     let appPolicy = {
       allowCommunitySharing: true,
@@ -117,7 +184,13 @@ apiRouter.get('/me', async (req: AuthRequest, res) => {
       netPolicy.mode === 'off' || isIpAllowed(clientIp, netPolicy.allowedCidrs);
 
     res.json({
-      user: dbUser,
+      user: safeUser,
+      accountStats: {
+        mealCount: Number(mealCountRows[0]?.count ?? 0),
+        logCount: Number(logCountRows[0]?.count ?? 0),
+        createdIngredientCount: Number(createdIngredientCountRows[0]?.count ?? 0),
+        favoriteCount: Number(favoriteCountRows[0]?.count ?? 0),
+      },
       goals: goal ?? null,
       appPolicy,
       networkStatus: {
@@ -136,20 +209,52 @@ apiRouter.get('/me', async (req: AuthRequest, res) => {
 apiRouter.patch('/me', async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
-    const displayName = String(req.body?.displayName ?? '').trim().slice(0, 60);
-    if (!displayName) {
+    const rawDisplayName = String(req.body?.displayName ?? '').trim();
+    if (!rawDisplayName) {
       res.status(400).json({ error: 'Display name is required.' });
       return;
     }
+    if (rawDisplayName.length > 60) {
+      res.status(400).json({ error: 'Display name must be 60 characters or fewer.' });
+      return;
+    }
+    const displayName = rawDisplayName;
 
     const [updated] = await db
       .update(users)
       .set({ displayName })
       .where(eq(users.id, dbUser.id))
-      .returning();
+      .returning({
+        id: users.id,
+        uid: users.uid,
+        email: users.email,
+        displayName: users.displayName,
+        role: users.role,
+        isActive: users.isActive,
+        createdAt: users.createdAt,
+        lastActiveAt: users.lastActiveAt,
+        passwordHash: users.passwordHash,
+      });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
 
     logPm2('INFO', 'AUTH', `User updated display name: ${updated.email} -> ${displayName}`);
-    res.json({ user: updated });
+    res.json({
+      user: {
+        id: updated.id,
+        uid: updated.uid,
+        email: updated.email,
+        displayName: updated.displayName,
+        role: updated.role,
+        isActive: updated.isActive,
+        createdAt: updated.createdAt?.toISOString() ?? null,
+        lastActiveAt: updated.lastActiveAt?.toISOString() ?? null,
+        hasPassword: Boolean(updated.passwordHash),
+      },
+    });
   } catch (error) {
     console.error('Failed to update profile:', error);
     res.status(500).json({ error: 'Unable to update profile.' });

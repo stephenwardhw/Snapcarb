@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { promisify } from 'util';
 import type { Request, Response } from 'express';
-import { and, eq, gt } from 'drizzle-orm';
+import { and, desc, eq, gt, ne } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { userSessions, users } from '../db/schema.ts';
 
@@ -185,6 +185,109 @@ export async function revokeLocalSession(sessionToken: string): Promise<void> {
   if (!rawToken) return;
   const tokenHash = hashSessionToken(rawToken);
   await db.delete(userSessions).where(eq(userSessions.tokenHash, tokenHash));
+}
+
+export function extractRequestSessionToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  const bearerToken =
+    authHeader && authHeader.startsWith('Bearer ')
+      ? authHeader.slice('Bearer '.length).trim()
+      : '';
+  if (bearerToken.startsWith('sc_')) {
+    return bearerToken;
+  }
+  return extractSessionTokenFromCookies(req);
+}
+
+function getTokenHashFromSessionToken(sessionToken: string | null | undefined): string | null {
+  if (!sessionToken || !sessionToken.startsWith('sc_')) return null;
+  const rawToken = sessionToken.slice(3).trim();
+  if (!rawToken) return null;
+  return hashSessionToken(rawToken);
+}
+
+export async function listActiveUserSessions(
+  userId: number,
+  currentToken?: string | null
+): Promise<
+  Array<{
+    id: number;
+    ipAddress: string;
+    userAgent: string;
+    createdAt: Date | null;
+    expiresAt: Date;
+    isCurrent: boolean;
+  }>
+> {
+  const now = new Date();
+  const currentHash = getTokenHashFromSessionToken(currentToken);
+
+  const rows = await db
+    .select({
+      id: userSessions.id,
+      tokenHash: userSessions.tokenHash,
+      ipAddress: userSessions.ipAddress,
+      userAgent: userSessions.userAgent,
+      createdAt: userSessions.createdAt,
+      expiresAt: userSessions.expiresAt,
+    })
+    .from(userSessions)
+    .where(and(eq(userSessions.userId, userId), gt(userSessions.expiresAt, now)))
+    .orderBy(desc(userSessions.createdAt));
+
+  return rows.map((row) => ({
+    id: row.id,
+    ipAddress: row.ipAddress || '',
+    userAgent: row.userAgent || '',
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt,
+    isCurrent: Boolean(currentHash && row.tokenHash === currentHash),
+  }));
+}
+
+export async function revokeUserSessionById(
+  userId: number,
+  sessionId: number,
+  currentToken?: string | null
+): Promise<{ revoked: boolean; isCurrent: boolean }> {
+  const currentHash = getTokenHashFromSessionToken(currentToken);
+
+  const deleted = await db
+    .delete(userSessions)
+    .where(and(eq(userSessions.id, sessionId), eq(userSessions.userId, userId)))
+    .returning({
+      id: userSessions.id,
+      tokenHash: userSessions.tokenHash,
+    });
+
+  if (deleted.length === 0) {
+    return { revoked: false, isCurrent: false };
+  }
+
+  return {
+    revoked: true,
+    isCurrent: Boolean(currentHash && deleted[0].tokenHash === currentHash),
+  };
+}
+
+export async function revokeOtherUserSessions(
+  userId: number,
+  currentToken: string
+): Promise<number> {
+  const currentHash = getTokenHashFromSessionToken(currentToken);
+  if (!currentHash) return 0;
+
+  const deleted = await db
+    .delete(userSessions)
+    .where(
+      and(
+        eq(userSessions.userId, userId),
+        ne(userSessions.tokenHash, currentHash)
+      )
+    )
+    .returning({ id: userSessions.id });
+
+  return deleted.length;
 }
 
 export async function revokeAllUserSessions(userId: number): Promise<void> {

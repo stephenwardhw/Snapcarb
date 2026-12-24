@@ -9,6 +9,7 @@ import {
   LogOut,
   Shield,
   Target,
+  User,
 } from 'lucide-react';
 import {
   auth,
@@ -26,10 +27,12 @@ import { MealsView } from './components/MealsView.tsx';
 import { CommunityView } from './components/CommunityView.tsx';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { GoalsView } from './components/GoalsView.tsx';
+import { ProfileView } from './components/ProfileView.tsx';
 import { AdminView } from './components/AdminView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import type {
+  AccountStats,
   AnalyticsResponse,
   DailyLogEntry,
   Ingredient,
@@ -43,7 +46,7 @@ import type {
   WeightLogEntry,
 } from './types.ts';
 
-type ActiveTab = 'today' | 'meals' | 'community' | 'analytics' | 'goals';
+type ActiveTab = 'today' | 'meals' | 'community' | 'analytics' | 'goals' | 'profile';
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -77,6 +80,12 @@ export default function App() {
   const [selectedDate, setSelectedDate] = useState<string>(todayIso());
 
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [accountStats, setAccountStats] = useState<AccountStats>({
+    mealCount: 0,
+    logCount: 0,
+    createdIngredientCount: 0,
+    favoriteCount: 0,
+  });
   const [goals, setGoals] = useState<MacroGoals>({
     dietMode: 'keto',
     netCarbsGoal: 25,
@@ -164,6 +173,14 @@ export default function App() {
 
     const meData = await meRes.json();
     setUserProfile(meData.user);
+    setAccountStats(
+      meData.accountStats ?? {
+        mealCount: 0,
+        logCount: 0,
+        createdIngredientCount: 0,
+        favoriteCount: 0,
+      }
+    );
     setAdminAccessPermitted(meData.networkStatus?.adminAccessPermitted !== false);
     if (meData.goals) setGoals(meData.goals);
     setAllowCommunitySharing(meData.appPolicy?.allowCommunitySharing !== false);
@@ -689,10 +706,11 @@ export default function App() {
       method: 'PATCH',
       body: JSON.stringify({ displayName }),
     });
-    if (res.ok) {
-      const data = await res.json();
-      setUserProfile(data.user);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Unable to update display name.');
     }
+    setUserProfile(data.user);
   };
 
   if (!authReady) {
@@ -861,6 +879,7 @@ export default function App() {
     { id: 'community', label: 'Community', icon: Globe },
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
     { id: 'goals', label: 'Goals', icon: Target },
+    { id: 'profile', label: 'Profile', icon: User },
   ];
 
   return (
@@ -925,14 +944,18 @@ export default function App() {
         </div>
 
         <div className="pt-4 border-t border-[#EDF5EF] space-y-2.5">
-          <div className="px-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab('profile')}
+            className="w-full text-left px-2 py-1.5 rounded-xl hover:bg-[#F6FAF7] transition-colors cursor-pointer"
+          >
             <div className="text-sm font-semibold text-[#132A20] truncate">
               {userProfile.displayName}
             </div>
             <div className="text-xs text-[#527062] truncate">
-              {userProfile.email} · {isAdmin ? 'Admin' : 'Member'}
+              {userProfile.email} · {userProfile.role === 'admin' ? 'Admin' : userProfile.role === 'creator' ? 'Creator' : 'Member'}
             </div>
-          </div>
+          </button>
           <PWAInstallButton className="w-full" />
           <button
             type="button"
@@ -968,6 +991,18 @@ export default function App() {
                 <span>Admin</span>
               </a>
             )}
+            <button
+              type="button"
+              onClick={() => setActiveTab('profile')}
+              aria-label="Profile"
+              className={`min-h-[38px] min-w-[38px] rounded-lg border flex items-center justify-center cursor-pointer ${
+                activeTab === 'profile'
+                  ? 'border-[#132A20] bg-[#132A20] text-white'
+                  : 'border-[#E2EBE4] text-[#476355] hover:bg-[#F6FAF7]'
+              }`}
+            >
+              <User className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={handleSignOut}
@@ -1073,6 +1108,21 @@ export default function App() {
               onUpdateDisplayName={handleUpdateDisplayName}
               onAddWeightLog={handleAddWeightLog}
               onDeleteWeightLog={handleDeleteWeightLog}
+              onOpenProfile={() => setActiveTab('profile')}
+            />
+          )}
+
+          {activeTab === 'profile' && (
+            <ProfileView
+              user={userProfile}
+              accountStats={accountStats}
+              onUpdateDisplayName={handleUpdateDisplayName}
+              onPasswordChanged={() =>
+                setUserProfile((prev) =>
+                  prev ? { ...prev, hasPassword: true } : prev
+                )
+              }
+              onSignOut={handleSignOut}
             />
           )}
 
