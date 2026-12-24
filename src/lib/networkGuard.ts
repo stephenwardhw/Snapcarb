@@ -89,6 +89,62 @@ export function isIpAllowed(ip: string, allowedCidrs: string[]): boolean {
   return allowedCidrs.some((cidr) => ipMatchesCidr(ip, cidr));
 }
 
+export function isAdminPath(rawPath: string): boolean {
+  let decoded = rawPath || '/';
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // keep raw path if malformed encoding
+  }
+  const normalized = decoded.replace(/\/+/g, '/').toLowerCase();
+  return (
+    normalized === '/admin' ||
+    normalized.startsWith('/admin/') ||
+    normalized === '/api/admin' ||
+    normalized.startsWith('/api/admin/')
+  );
+}
+
+function escapeHtml(input: string): string {
+  return input
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function renderAdminBlockedHtml(clientIp: string): string {
+  const safeIp = escapeHtml(clientIp || 'unknown');
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SnapCarb Admin — VPN Required</title>
+    <style>
+      body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #F6FAF7; color: #132A20; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 1rem; }
+      .card { max-width: 440px; width: 100%; background: #fff; border: 1px solid #E2EBE4; border-radius: 24px; padding: 2rem; text-align: center; box-shadow: 0 8px 24px rgba(19,42,32,0.05); }
+      .icon { width: 52px; height: 52px; border-radius: 16px; background: #FFF7ED; color: #EA580C; display: inline-flex; align-items: center; justify-content: center; font-size: 24px; margin-bottom: 1rem; }
+      h1 { margin: 0 0 0.5rem; font-size: 1.4rem; }
+      p { margin: 0 0 1rem; color: #476355; font-size: 0.92rem; line-height: 1.5; }
+      .ip { display: inline-block; font-family: ui-monospace, monospace; font-size: 0.85rem; background: #F6FAF7; border: 1px solid #D4E2D7; border-radius: 10px; padding: 0.35rem 0.7rem; margin-bottom: 1.25rem; color: #132A20; }
+      a { display: inline-block; background: #132A20; color: #fff; text-decoration: none; font-weight: 600; font-size: 0.88rem; padding: 0.7rem 1.25rem; border-radius: 12px; }
+      a:hover { background: #15803D; }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="icon" aria-hidden="true">&#128274;</div>
+      <h1>VPN or Local Network Required</h1>
+      <p>The SnapCarb Administration Console (<code>/admin</code>) is restricted to authorized local network and VPN IP ranges. The rest of SnapCarb remains available to all users.</p>
+      <div class="ip">Detected IP: ${safeIp}</div>
+      <div><a href="/">Return to SnapCarb</a></div>
+    </main>
+  </body>
+</html>`;
+}
+
 export async function getEffectiveNetworkPolicy(): Promise<NetworkPolicy> {
   const envRestrict = process.env['RESTRICT_TO_LOCAL_NETWORK'];
   const envCidrsRaw = process.env['ALLOWED_CIDRS'];
@@ -100,9 +156,10 @@ export async function getEffectiveNetworkPolicy(): Promise<NetworkPolicy> {
     : [];
 
   let dbPolicy: NetworkPolicy = {
-    mode: 'off',
-    allowedCidrs: [...DEFAULT_LOCAL_VPN_CIDRS],
+    mode: 'admin_only',
+    allowedCidrs: envCidrs.length > 0 ? envCidrs : [...DEFAULT_LOCAL_VPN_CIDRS],
   };
+  let hasUserSavedDbPolicy = false;
 
   try {
     const rows = await db
@@ -111,12 +168,15 @@ export async function getEffectiveNetworkPolicy(): Promise<NetworkPolicy> {
       .where(eq(systemSettings.key, 'network_policy'))
       .limit(1);
     if (rows.length > 0) {
+      hasUserSavedDbPolicy = Boolean(rows[0].updatedBy && rows[0].updatedBy !== 'system');
       const parsed = JSON.parse(rows[0].valueJson) as Partial<NetworkPolicy>;
       if (parsed.mode === 'off' || parsed.mode === 'admin_only' || parsed.mode === 'all_routes') {
         dbPolicy.mode = parsed.mode;
       }
       if (Array.isArray(parsed.allowedCidrs) && parsed.allowedCidrs.length > 0) {
-        dbPolicy.allowedCidrs = parsed.allowedCidrs;
+        if (hasUserSavedDbPolicy || envCidrs.length === 0) {
+          dbPolicy.allowedCidrs = parsed.allowedCidrs;
+        }
       }
     }
   } catch (err) {
@@ -126,10 +186,7 @@ export async function getEffectiveNetworkPolicy(): Promise<NetworkPolicy> {
   }
 
   if (envRestrict === 'true') {
-    dbPolicy.mode = dbPolicy.mode === 'off' ? 'all_routes' : dbPolicy.mode;
-  }
-  if (envCidrs.length > 0 && dbPolicy.allowedCidrs.length === 0) {
-    dbPolicy.allowedCidrs = envCidrs;
+    dbPolicy.mode = 'all_routes';
   }
 
   return dbPolicy;
@@ -146,8 +203,11 @@ export const networkRestrictionMiddleware = async (
     return;
   }
 
-  // Only enforce on API routes so UI can render a clear access-restricted message if needed
-  if (!req.path.startsWith('/api/')) {
+  const isApiPath = req.path.startsWith('/api/');
+  const isAdminRoute = isAdminPath(req.path);
+
+  // Check API routes and /admin page routes; leave all other app routes open to all users
+  if (!isApiPath && !isAdminRoute) {
     next();
     return;
   }
@@ -159,7 +219,6 @@ export const networkRestrictionMiddleware = async (
       return;
     }
 
-    const isAdminRoute = req.path.startsWith('/api/admin');
     if (policy.mode === 'admin_only' && !isAdminRoute) {
       next();
       return;
@@ -173,6 +232,12 @@ export const networkRestrictionMiddleware = async (
 
     const clientIp = extractClientIp(req);
     if (isIpAllowed(clientIp, policy.allowedCidrs)) {
+      if (isAdminRoute) {
+        logPm2('INFO', 'NETWORK', `Allowed admin access ${req.method} ${req.path} from ${clientIp}`, {
+          policy: policy.mode,
+          ip: clientIp,
+        });
+      }
       next();
       return;
     }
@@ -184,11 +249,15 @@ export const networkRestrictionMiddleware = async (
       message: `Blocked ${req.method} ${req.path} from external IP ${clientIp} (policy: ${policy.mode})`,
     });
 
-    res.status(403).json({
-      error: 'Access restricted to local network and authorized VPN ranges.',
-      code: 'NETWORK_RESTRICTED',
-      clientIp,
-    });
+    if (isApiPath) {
+      res.status(403).json({
+        error: 'Access restricted to local network and authorized VPN ranges.',
+        code: 'NETWORK_RESTRICTED',
+        clientIp,
+      });
+    } else {
+      res.status(403).type('html').send(renderAdminBlockedHtml(clientIp));
+    }
   } catch (err) {
     logPm2('WARN', 'NETWORK', 'Network guard check error; failing open to avoid outage', {
       error: err instanceof Error ? err.message : String(err),

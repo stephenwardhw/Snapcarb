@@ -90,7 +90,7 @@ async function runSeed(): Promise<void> {
         {
           key: 'network_policy',
           valueJson: JSON.stringify({
-            mode: process.env['RESTRICT_TO_LOCAL_NETWORK'] === 'true' ? 'all_routes' : 'off',
+            mode: process.env['RESTRICT_TO_LOCAL_NETWORK'] === 'true' ? 'all_routes' : 'admin_only',
             allowedCidrs: DEFAULT_LOCAL_VPN_CIDRS,
           }),
           updatedBy: 'system',

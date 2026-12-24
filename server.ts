@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 import { apiRouter } from './src/routes/api.ts';
 import { adminRouter } from './src/routes/admin.ts';
 import { authRouter } from './src/routes/auth.ts';
-import { networkRestrictionMiddleware } from './src/lib/networkGuard.ts';
+import { extractClientIp, isAdminPath, networkRestrictionMiddleware } from './src/lib/networkGuard.ts';
 import { logPm2 } from './src/lib/logger.ts';
 
 const envPath = path.resolve(process.cwd(), '.env');
@@ -24,13 +24,67 @@ const appVersion = (() => {
 const PORT = Number(process.env['PORT']) || 3000;
 const isProduction = process.env['NODE_ENV'] === 'production';
 
+const SENSITIVE_QUERY_KEYS = new Set(['token', 'code', 'password', 'reset', 'secret', 'key']);
+
+function sanitizeUrlForLog(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl, 'http://localhost');
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+        parsed.searchParams.set(key, '[REDACTED]');
+      }
+    }
+    return parsed.pathname + parsed.search;
+  } catch {
+    return rawUrl.split('?')[0] || '/';
+  }
+}
+
+function shouldLogRequestUrl(pathname: string): boolean {
+  if (isAdminPath(pathname)) return true;
+  if (pathname.startsWith('/api/')) return pathname !== '/api/health';
+  if (
+    pathname.startsWith('/@') ||
+    pathname.startsWith('/node_modules/') ||
+    pathname.startsWith('/src/') ||
+    pathname.startsWith('/assets/')
+  ) {
+    return false;
+  }
+  return !/\.(?:js|mjs|cjs|css|map|png|jpg|jpeg|webp|gif|svg|ico|woff2?|ttf|json|webmanifest)$/i.test(
+    pathname
+  );
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.use('/api/quick-items/parse-label', express.json({ limit: '8mb' }));
   app.use(express.json({ limit: '1mb' }));
 
-  // Enforce configurable local network / VPN CIDR restrictions on API routes
+  // Log requested URLs (app pages, /admin, and /api/*) to PM2 stdout/stderr
+  app.use((req, res, next) => {
+    if (!shouldLogRequestUrl(req.path)) {
+      next();
+      return;
+    }
+    const startedAt = Date.now();
+    const clientIp = extractClientIp(req);
+    const loggedUrl = sanitizeUrlForLog(req.originalUrl || req.url);
+    const scope = isAdminPath(req.path) ? 'admin' : req.path.startsWith('/api/') ? 'api' : 'page';
+    res.on('finish', () => {
+      const durationMs = Date.now() - startedAt;
+      const level = res.statusCode === 403 ? 'SECURITY' : res.statusCode >= 500 ? 'WARN' : 'INFO';
+      logPm2(level, 'HTTP', `${req.method} ${loggedUrl} -> ${res.statusCode} (${durationMs}ms)`, {
+        ip: clientIp,
+        scope,
+        status: res.statusCode,
+      });
+    });
+    next();
+  });
+
+  // Enforce configurable local network / VPN CIDR restrictions on /admin and API routes
   app.use(networkRestrictionMiddleware);
 
   app.use('/api/auth', authRouter);

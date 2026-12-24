@@ -1142,7 +1142,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               {[
                 { id: 'off', label: 'Off (Allow Any Network)', desc: 'Standard authenticated access' },
-                { id: 'admin_only', label: 'Admin Console Only', desc: 'Restrict /api/admin/* to LAN & VPN' },
+                { id: 'admin_only', label: 'Admin Console Only (/admin)', desc: 'Restrict /admin & /api/admin/* to LAN & VPN; app open to all' },
                 { id: 'all_routes', label: 'Entire App (Strict LAN/VPN)', desc: 'Block all non-allowlisted IPs' },
               ].map((opt) => (
                 <button

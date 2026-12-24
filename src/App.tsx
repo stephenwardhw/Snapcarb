@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged } from 'firebase/auth';
 import {
+  ArrowLeft,
   BarChart3,
   CalendarCheck,
   ChefHat,
@@ -42,10 +43,16 @@ import type {
   WeightLogEntry,
 } from './types.ts';
 
-type ActiveTab = 'today' | 'meals' | 'community' | 'analytics' | 'goals' | 'admin';
+type ActiveTab = 'today' | 'meals' | 'community' | 'analytics' | 'goals';
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
+}
+
+function isAdminRouteUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  const p = window.location.pathname.replace(/\/+/g, '/').toLowerCase();
+  return p === '/admin' || p.startsWith('/admin/');
 }
 
 export default function App() {
@@ -63,6 +70,8 @@ export default function App() {
   const [signingIn, setSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [networkBlockedMsg, setNetworkBlockedMsg] = useState<string | null>(null);
+  const [adminAccessPermitted, setAdminAccessPermitted] = useState(true);
+  const [onAdminRoute, setOnAdminRoute] = useState<boolean>(() => isAdminRouteUrl());
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso());
@@ -155,6 +164,7 @@ export default function App() {
 
     const meData = await meRes.json();
     setUserProfile(meData.user);
+    setAdminAccessPermitted(meData.networkStatus?.adminAccessPermitted !== false);
     if (meData.goals) setGoals(meData.goals);
     setAllowCommunitySharing(meData.appPolicy?.allowCommunitySharing !== false);
     setAnnouncement(meData.appPolicy?.announcement || '');
@@ -179,6 +189,12 @@ export default function App() {
 
   const loadWorkspaceRef = useRef(loadWorkspace);
   loadWorkspaceRef.current = loadWorkspace;
+
+  useEffect(() => {
+    const syncRoute = () => setOnAdminRoute(isAdminRouteUrl());
+    window.addEventListener('popstate', syncRoute);
+    return () => window.removeEventListener('popstate', syncRoute);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -740,13 +756,104 @@ export default function App() {
   }
 
   const isAdmin = userProfile.role === 'admin';
+
+  // Dedicated standalone Admin Console at /admin (VPN/LAN-restricted on the server)
+  if (onAdminRoute) {
+    return (
+      <div className="min-h-screen bg-[#F6FAF7] text-[#132A20]">
+        <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#E2EBE4] px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-[#132A20] text-white flex items-center justify-center shrink-0">
+              <Shield className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-display text-base sm:text-lg font-bold text-[#132A20] leading-none truncate">
+                SnapCarb Admin
+              </div>
+              <div className="text-[11px] font-mono text-[#527062] mt-0.5 truncate">
+                /admin · VPN &amp; LAN Protected · v{__APP_VERSION__}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <a
+              href="/"
+              className="min-h-[38px] px-3 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] hover:bg-[#EDF5EF] text-xs font-semibold text-[#132A20] inline-flex items-center gap-1.5"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to App</span>
+            </a>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="min-h-[38px] px-3 rounded-xl border border-[#E2EBE4] hover:bg-[#F6FAF7] text-xs font-semibold text-[#476355] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="max-w-6xl w-full mx-auto px-4 sm:px-8 py-6">
+          {!adminAccessPermitted ? (
+            <div className="max-w-md mx-auto mt-12 bg-white rounded-3xl border border-[#E2EBE4] p-8 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-[#FFF7ED] text-[#EA580C] flex items-center justify-center mx-auto">
+                <Shield className="w-6 h-6" />
+              </div>
+              <h1 className="font-display text-2xl font-bold text-[#132A20]">
+                VPN or Local Network Required
+              </h1>
+              <p className="text-sm text-[#476355]">
+                The Administration Console at <span className="font-mono">/admin</span> is restricted to authorized LAN and VPN IP ranges. The rest of SnapCarb remains available to all users.
+              </p>
+              <a
+                href="/"
+                className="inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl bg-[#132A20] text-white text-sm font-semibold"
+              >
+                Return to SnapCarb
+              </a>
+            </div>
+          ) : !isAdmin ? (
+            <div className="max-w-md mx-auto mt-12 bg-white rounded-3xl border border-[#E2EBE4] p-8 text-center space-y-4">
+              <div className="w-12 h-12 rounded-2xl bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center mx-auto">
+                <Shield className="w-6 h-6" />
+              </div>
+              <h1 className="font-display text-2xl font-bold text-[#132A20]">
+                Administrator Access Required
+              </h1>
+              <p className="text-sm text-[#476355]">
+                Signed in as <span className="font-semibold">{userProfile.email}</span>, which does not have administrator privileges.
+              </p>
+              <a
+                href="/"
+                className="inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl bg-[#132A20] text-white text-sm font-semibold"
+              >
+                Return to SnapCarb
+              </a>
+            </div>
+          ) : (
+            <AdminView
+              currentUserId={userProfile.id}
+              onRefreshGlobalData={loadWorkspace}
+              onSaveIngredient={handleSaveIngredient}
+              onLookupIngredient={handleLookupIngredient}
+              onLookupBarcode={handleLookupBarcode}
+              onParseNutritionLabel={handleParseNutritionLabel}
+            />
+          )}
+        </main>
+        <OfflineIndicator />
+      </div>
+    );
+  }
+
   const navItems: { id: ActiveTab; label: string; icon: typeof CalendarCheck }[] = [
     { id: 'today', label: 'Today', icon: CalendarCheck },
     { id: 'meals', label: 'My Meals', icon: ChefHat },
     { id: 'community', label: 'Community', icon: Globe },
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
     { id: 'goals', label: 'Goals', icon: Target },
-    ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin', icon: Shield }] : []),
   ];
 
   return (
@@ -798,6 +905,15 @@ export default function App() {
                 </button>
               );
             })}
+            {isAdmin && (
+              <a
+                href="/admin"
+                className="w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-semibold text-[#476355] hover:bg-[#F6FAF7] hover:text-[#132A20] transition-colors"
+              >
+                <Shield className="w-4 h-4 shrink-0" />
+                <span className="whitespace-nowrap">Admin Console</span>
+              </a>
+            )}
           </nav>
         </div>
 
@@ -837,18 +953,13 @@ export default function App() {
           <div className="flex items-center gap-2">
             <PWAInstallButton compact />
             {isAdmin && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('admin')}
-                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
-                  activeTab === 'admin'
-                    ? 'bg-[#132A20] text-white'
-                    : 'bg-[#F6FAF7] text-[#476355]'
-                }`}
+              <a
+                href="/admin"
+                className="min-h-[38px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 bg-[#F6FAF7] text-[#476355] hover:bg-[#EDF5EF] hover:text-[#132A20]"
               >
                 <Shield className="w-3.5 h-3.5" />
                 <span>Admin</span>
-              </button>
+              </a>
             )}
             <button
               type="button"
@@ -958,16 +1069,6 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'admin' && isAdmin && (
-            <AdminView
-              currentUserId={userProfile.id}
-              onRefreshGlobalData={loadWorkspace}
-              onSaveIngredient={handleSaveIngredient}
-              onLookupIngredient={handleLookupIngredient}
-              onLookupBarcode={handleLookupBarcode}
-              onParseNutritionLabel={handleParseNutritionLabel}
-            />
-          )}
         </main>
 
         {/* Mobile Fixed Bottom Thumb Bar (5 destinations max) */}

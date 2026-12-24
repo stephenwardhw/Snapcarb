@@ -2,7 +2,7 @@ import { db } from '../db/index.ts';
 import { auditLogs } from '../db/schema.ts';
 
 export type LogLevel = 'INFO' | 'WARN' | 'SECURITY';
-export type LogCategory = 'SERVER' | 'AUTH' | 'MEAL' | 'LOG' | 'GOAL' | 'ADMIN' | 'NETWORK';
+export type LogCategory = 'SERVER' | 'AUTH' | 'MEAL' | 'LOG' | 'GOAL' | 'ADMIN' | 'NETWORK' | 'HTTP';
 
 export function logPm2(
   level: LogLevel,
