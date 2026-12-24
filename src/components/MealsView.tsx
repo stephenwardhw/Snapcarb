@@ -9,7 +9,6 @@ import {
   Lock,
   Plus,
   ScanBarcode,
-  Search,
   Star,
   Trash2,
   UtensilsCrossed,
@@ -23,6 +22,36 @@ import type {
 } from '../types.ts';
 import { computeIngredientMacros, roundMacro, sumMacros } from '../lib/macros.ts';
 import { IngredientFormModal } from './IngredientFormModal.tsx';
+import {
+  PaginationControls,
+  SearchInput,
+  SortSelect,
+  paginateList,
+  type PageSizeOption,
+  type SortOption,
+} from './ListControls.tsx';
+
+const MEAL_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'net_asc', label: 'Net Carbs (Low–High)' },
+  { value: 'net_desc', label: 'Net Carbs (High–Low)' },
+  { value: 'cal_asc', label: 'Calories (Low–High)' },
+  { value: 'cal_desc', label: 'Calories (High–Low)' },
+  { value: 'protein_desc', label: 'Protein (High–Low)' },
+  { value: 'category_asc', label: 'Category (A–Z)' },
+];
+
+const ING_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'fav_name', label: 'Favorites First' },
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'net_asc', label: 'Net Carbs (Low–High)' },
+  { value: 'net_desc', label: 'Net Carbs (High–Low)' },
+  { value: 'cal_asc', label: 'Calories (Low–High)' },
+  { value: 'cal_desc', label: 'Calories (High–Low)' },
+  { value: 'category_asc', label: 'Category (A–Z)' },
+];
 
 interface MealsViewProps {
   meals: Meal[];
@@ -86,7 +115,18 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [isShared, setIsShared] = useState(false);
   const [items, setItems] = useState<DraftItem[]>([]);
   const [ingSearch, setIngSearch] = useState('');
+  const [ingSort, setIngSort] = useState('fav_name');
+  const [ingPageSize, setIngPageSize] = useState<PageSizeOption>('25');
+  const [ingPage, setIngPage] = useState(1);
   const [pantryFilter, setPantryFilter] = useState<'all' | 'favorites'>('all');
+
+  // Search, sort & pagination for My Meal Recipes
+  const [mealSearch, setMealSearch] = useState('');
+  const [mealCategoryFilter, setMealCategoryFilter] = useState<string>('All');
+  const [mealSort, setMealSort] = useState('name_asc');
+  const [mealPageSize, setMealPageSize] = useState<PageSizeOption>('25');
+  const [mealPage, setMealPage] = useState(1);
+
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
@@ -106,16 +146,90 @@ export const MealsView: React.FC<MealsViewProps> = ({
 
   const filteredIngredients = useMemo(() => {
     const q = ingSearch.trim().toLowerCase();
-    return ingredients.filter((i) => {
+    const list = ingredients.filter((i) => {
       if (pantryFilter === 'favorites' && !i.isFavorite) return false;
       if (!q) return true;
       return (
         i.name.toLowerCase().includes(q) ||
         i.category.toLowerCase().includes(q) ||
+        (i.authorName ?? '').toLowerCase().includes(q) ||
         (i.barcode ?? '').includes(q)
       );
     });
-  }, [ingredients, ingSearch, pantryFilter]);
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      const aNet = Math.max(0, a.totalCarbsPer100g - a.fiberPer100g);
+      const bNet = Math.max(0, b.totalCarbsPer100g - b.fiberPer100g);
+      switch (ingSort) {
+        case 'name_desc':
+          return b.name.localeCompare(a.name);
+        case 'net_asc':
+          return aNet - bNet || a.name.localeCompare(b.name);
+        case 'net_desc':
+          return bNet - aNet || a.name.localeCompare(b.name);
+        case 'cal_asc':
+          return a.caloriesPer100g - b.caloriesPer100g || a.name.localeCompare(b.name);
+        case 'cal_desc':
+          return b.caloriesPer100g - a.caloriesPer100g || a.name.localeCompare(b.name);
+        case 'category_asc':
+          return a.category.localeCompare(b.category) || a.name.localeCompare(b.name);
+        case 'fav_name':
+          return Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite)) || a.name.localeCompare(b.name);
+        default:
+          return a.name.localeCompare(b.name);
+      }
+    });
+    return sorted;
+  }, [ingredients, ingSearch, pantryFilter, ingSort]);
+
+  const paginatedBuilderIngs = useMemo(
+    () => paginateList(filteredIngredients, ingPage, ingPageSize),
+    [filteredIngredients, ingPage, ingPageSize]
+  );
+
+  const filteredMeals = useMemo(() => {
+    const q = mealSearch.trim().toLowerCase();
+    const list = meals.filter((m) => {
+      if (mealCategoryFilter !== 'All' && m.category !== mealCategoryFilter) return false;
+      if (!q) return true;
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.description.toLowerCase().includes(q) ||
+        m.category.toLowerCase().includes(q) ||
+        m.shareCode.toLowerCase().includes(q) ||
+        m.items.some((it) => it.name.toLowerCase().includes(q))
+      );
+    });
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      const aSrv = Math.max(0.5, a.servings);
+      const bSrv = Math.max(0.5, b.servings);
+      switch (mealSort) {
+        case 'name_desc':
+          return b.name.localeCompare(a.name);
+        case 'net_asc':
+          return a.totalNetCarbs / aSrv - b.totalNetCarbs / bSrv;
+        case 'net_desc':
+          return b.totalNetCarbs / bSrv - a.totalNetCarbs / aSrv;
+        case 'cal_asc':
+          return a.totalCalories / aSrv - b.totalCalories / bSrv;
+        case 'cal_desc':
+          return b.totalCalories / bSrv - a.totalCalories / aSrv;
+        case 'protein_desc':
+          return b.totalProtein / bSrv - a.totalProtein / aSrv;
+        case 'category_asc':
+          return a.category.localeCompare(b.category) || a.name.localeCompare(b.name);
+        default:
+          return a.name.localeCompare(b.name);
+      }
+    });
+    return sorted;
+  }, [meals, mealSearch, mealCategoryFilter, mealSort]);
+
+  const paginatedMeals = useMemo(
+    () => paginateList(filteredMeals, mealPage, mealPageSize),
+    [filteredMeals, mealPage, mealPageSize]
+  );
 
   const liveTotals = useMemo(() => {
     const itemMacros = items.map((it) =>
@@ -520,34 +634,53 @@ export const MealsView: React.FC<MealsViewProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Search shared ingredients..."
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <SearchInput
                   value={ingSearch}
-                  onChange={(e) => setIngSearch(e.target.value)}
-                  className="w-full min-h-[40px] pl-9 pr-3 rounded-xl border border-[#D4E2D7] text-sm"
+                  onChange={(v) => {
+                    setIngSearch(v);
+                    setIngPage(1);
+                  }}
+                  placeholder="Search shared ingredients..."
+                  ariaLabel="Search shared ingredients"
+                  className="flex-1"
+                  compact
                 />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPantryFilter((p) => (p === 'favorites' ? 'all' : 'favorites'));
+                    setIngPage(1);
+                  }}
+                  title="Show favorite Quick Entry ingredients only"
+                  className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
+                    pantryFilter === 'favorites'
+                      ? 'bg-[#FEF9C3] border-[#FDE047] text-[#854D0E]'
+                      : 'bg-[#F6FAF7] border-[#D4E2D7] text-[#476355]'
+                  }`}
+                >
+                  <Star
+                    className={`w-3.5 h-3.5 ${pantryFilter === 'favorites' ? 'fill-[#CA8A04] text-[#CA8A04]' : ''}`}
+                  />
+                  <span>{favCount}</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() =>
-                  setPantryFilter((p) => (p === 'favorites' ? 'all' : 'favorites'))
-                }
-                title="Show favorite Quick Entry ingredients only"
-                className={`min-h-[40px] px-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer ${
-                  pantryFilter === 'favorites'
-                    ? 'bg-[#FEF9C3] border-[#FDE047] text-[#854D0E]'
-                    : 'bg-[#F6FAF7] border-[#D4E2D7] text-[#476355]'
-                }`}
-              >
-                <Star
-                  className={`w-3.5 h-3.5 ${pantryFilter === 'favorites' ? 'fill-[#CA8A04] text-[#CA8A04]' : ''}`}
+              <div className="flex items-center justify-between gap-2">
+                <SortSelect
+                  value={ingSort}
+                  onChange={(v) => {
+                    setIngSort(v);
+                    setIngPage(1);
+                  }}
+                  options={ING_SORT_OPTIONS}
+                  label="builder ingredients"
+                  compact
                 />
-                <span>{favCount}</span>
-              </button>
+                <span className="text-[11px] font-mono text-[#6B8779] tabular-nums">
+                  {filteredIngredients.length} item{filteredIngredients.length === 1 ? '' : 's'}
+                </span>
+              </div>
             </div>
 
             {pantryError && (
@@ -560,14 +693,14 @@ export const MealsView: React.FC<MealsViewProps> = ({
             )}
 
             <div className="max-h-[420px] overflow-y-auto divide-y divide-[#EDF5EF] pr-1">
-              {filteredIngredients.length === 0 ? (
+              {paginatedBuilderIngs.items.length === 0 ? (
                 <p className="py-6 text-center text-xs text-[#527062]">
                   {pantryFilter === 'favorites'
                     ? 'No favorited ingredients yet. Tap the star icon on any ingredient to tag it for Quick Entry.'
                     : 'No matching ingredients found.'}
                 </p>
               ) : (
-                filteredIngredients.map((ing) => {
+                paginatedBuilderIngs.items.map((ing) => {
                   const net100 = roundMacro(Math.max(0, ing.totalCarbsPer100g - ing.fiberPer100g));
                   return (
                     <div
@@ -670,6 +803,18 @@ export const MealsView: React.FC<MealsViewProps> = ({
                 })
               )}
             </div>
+
+            <PaginationControls
+              totalItems={filteredIngredients.length}
+              page={paginatedBuilderIngs.safePage}
+              pageSize={ingPageSize}
+              onPageChange={setIngPage}
+              onPageSizeChange={(size) => {
+                setIngPageSize(size);
+                setIngPage(1);
+              }}
+              label="ingredients"
+            />
           </div>
         </form>
 
@@ -732,15 +877,59 @@ export const MealsView: React.FC<MealsViewProps> = ({
           </button>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {meals.map((meal) => {
-            const perServingNet = roundMacro(meal.totalNetCarbs / Math.max(0.5, meal.servings));
-            const perServingCal = Math.round(meal.totalCalories / Math.max(0.5, meal.servings));
-            return (
-              <div
-                key={meal.id}
-                className="bg-white rounded-2xl border border-[#E2EBE4] p-5 flex flex-col justify-between gap-4"
-              >
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-[#E2EBE4] p-3 flex flex-wrap items-center gap-2.5">
+            <SearchInput
+              value={mealSearch}
+              onChange={(v) => {
+                setMealSearch(v);
+                setMealPage(1);
+              }}
+              placeholder="Search meals, description, code, or ingredient..."
+              ariaLabel="Search my meals"
+              className="flex-1 min-w-[200px]"
+            />
+            <select
+              aria-label="Filter meals by category"
+              value={mealCategoryFilter}
+              onChange={(e) => {
+                setMealCategoryFilter(e.target.value);
+                setMealPage(1);
+              }}
+              className="min-h-[40px] px-3 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] text-xs font-semibold text-[#132A20] cursor-pointer"
+            >
+              <option value="All">All Categories</option>
+              {CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+            <SortSelect
+              value={mealSort}
+              onChange={(v) => {
+                setMealSort(v);
+                setMealPage(1);
+              }}
+              options={MEAL_SORT_OPTIONS}
+              label="my meals"
+            />
+          </div>
+
+          {paginatedMeals.items.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-[#E2EBE4] p-8 text-center text-sm text-[#527062]">
+              No meals match your search or category filter.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {paginatedMeals.items.map((meal) => {
+                const perServingNet = roundMacro(meal.totalNetCarbs / Math.max(0.5, meal.servings));
+                const perServingCal = Math.round(meal.totalCalories / Math.max(0.5, meal.servings));
+                return (
+                  <div
+                    key={meal.id}
+                    className="bg-white rounded-2xl border border-[#E2EBE4] p-5 flex flex-col justify-between gap-4"
+                  >
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div>
@@ -839,8 +1028,24 @@ export const MealsView: React.FC<MealsViewProps> = ({
                   </div>
                 </div>
               </div>
-            );
-          })}
+                );
+              })}
+            </div>
+          )}
+
+          <div className="bg-white rounded-2xl border border-[#E2EBE4] px-5 pb-4 pt-1">
+            <PaginationControls
+              totalItems={filteredMeals.length}
+              page={paginatedMeals.safePage}
+              pageSize={mealPageSize}
+              onPageChange={setMealPage}
+              onPageSizeChange={(size) => {
+                setMealPageSize(size);
+                setMealPage(1);
+              }}
+              label="meals"
+            />
+          </div>
         </div>
       )}
     </div>

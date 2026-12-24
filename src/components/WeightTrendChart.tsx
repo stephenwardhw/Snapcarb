@@ -2,6 +2,21 @@ import React, { useMemo, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import type { WeightLogEntry } from '../types.ts';
 import { calculateBmi, kgToLbs, roundMetric } from '../lib/bodyMetrics.ts';
+import {
+  PaginationControls,
+  SearchInput,
+  SortSelect,
+  paginateList,
+  type PageSizeOption,
+  type SortOption,
+} from './ListControls.tsx';
+
+const WEIGHT_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'date_desc', label: 'Newest First' },
+  { value: 'date_asc', label: 'Oldest First' },
+  { value: 'weight_asc', label: 'Weight (Low–High)' },
+  { value: 'weight_desc', label: 'Weight (High–Low)' },
+];
 
 interface WeightTrendChartProps {
   entries: WeightLogEntry[];
@@ -21,10 +36,46 @@ export const WeightTrendChart: React.FC<WeightTrendChartProps> = ({
   showHistoryList = false,
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [historySearch, setHistorySearch] = useState('');
+  const [historySort, setHistorySort] = useState('date_desc');
+  const [historyPageSize, setHistoryPageSize] = useState<PageSizeOption>('25');
+  const [historyPage, setHistoryPage] = useState(1);
 
   const sorted = useMemo(
     () => [...entries].sort((a, b) => a.logDate.localeCompare(b.logDate)),
     [entries]
+  );
+
+  const filteredHistory = useMemo(() => {
+    const q = historySearch.trim().toLowerCase();
+    const list = sorted.filter((entry) => {
+      if (!q) return true;
+      const valStr = String(unit === 'lbs' ? kgToLbs(entry.weightKg) : roundMetric(entry.weightKg, 1));
+      return (
+        entry.logDate.toLowerCase().includes(q) ||
+        valStr.includes(q) ||
+        (entry.notes ?? '').toLowerCase().includes(q)
+      );
+    });
+    const ordered = [...list];
+    ordered.sort((a, b) => {
+      switch (historySort) {
+        case 'date_asc':
+          return a.logDate.localeCompare(b.logDate);
+        case 'weight_asc':
+          return a.weightKg - b.weightKg;
+        case 'weight_desc':
+          return b.weightKg - a.weightKg;
+        default:
+          return b.logDate.localeCompare(a.logDate);
+      }
+    });
+    return ordered;
+  }, [sorted, historySearch, historySort, unit]);
+
+  const paginatedHistory = useMemo(
+    () => paginateList(filteredHistory, historyPage, historyPageSize),
+    [filteredHistory, historyPage, historyPageSize]
   );
 
   const displayVal = (kg: number) =>
@@ -226,45 +277,89 @@ export const WeightTrendChart: React.FC<WeightTrendChartProps> = ({
       </div>
 
       {showHistoryList && (
-        <div className="divide-y divide-[#EDF5EF] max-h-60 overflow-y-auto border border-[#E2EBE4] rounded-xl px-4">
-          {[...sorted].reverse().map((entry) => {
-            const entryBmi =
-              entry.bmi ??
-              (heightCm ? calculateBmi(entry.weightKg, heightCm)?.bmi ?? null : null);
-            return (
-              <div
-                key={entry.id}
-                className="py-2.5 flex items-center justify-between gap-3 text-xs"
-              >
-                <div>
-                  <span className="font-mono font-semibold text-[#132A20] tabular-nums">
-                    {entry.logDate}
-                  </span>
-                  <span className="mx-2 font-mono font-bold text-[#15803D] tabular-nums">
-                    {displayVal(entry.weightKg)} {unit}
-                  </span>
-                  {entryBmi !== null && (
-                    <span className="text-[#527062] font-mono tabular-nums">
-                      BMI {entryBmi}
-                    </span>
-                  )}
-                  {entry.notes && (
-                    <span className="ml-2 text-[#6B8779]">· {entry.notes}</span>
-                  )}
-                </div>
-                {onDelete && (
-                  <button
-                    type="button"
-                    onClick={() => onDelete(entry.id)}
-                    aria-label={`Delete weigh-in ${entry.logDate}`}
-                    className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center text-[#6B8779] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+        <div className="space-y-3 border border-[#E2EBE4] rounded-xl p-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <SearchInput
+              value={historySearch}
+              onChange={(v) => {
+                setHistorySearch(v);
+                setHistoryPage(1);
+              }}
+              placeholder="Search date, weight, or notes..."
+              ariaLabel="Search weigh-in history"
+              className="flex-1 min-w-[180px]"
+              compact
+            />
+            <SortSelect
+              value={historySort}
+              onChange={(v) => {
+                setHistorySort(v);
+                setHistoryPage(1);
+              }}
+              options={WEIGHT_SORT_OPTIONS}
+              label="weigh-in history"
+              compact
+            />
+          </div>
+
+          {paginatedHistory.items.length === 0 ? (
+            <p className="py-4 text-center text-xs text-[#6B8779]">
+              No weigh-ins match &ldquo;{historySearch}&rdquo;.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#EDF5EF] max-h-72 overflow-y-auto pr-1">
+              {paginatedHistory.items.map((entry) => {
+                const entryBmi =
+                  entry.bmi ??
+                  (heightCm ? calculateBmi(entry.weightKg, heightCm)?.bmi ?? null : null);
+                return (
+                  <div
+                    key={entry.id}
+                    className="py-2.5 flex items-center justify-between gap-3 text-xs"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+                    <div>
+                      <span className="font-mono font-semibold text-[#132A20] tabular-nums">
+                        {entry.logDate}
+                      </span>
+                      <span className="mx-2 font-mono font-bold text-[#15803D] tabular-nums">
+                        {displayVal(entry.weightKg)} {unit}
+                      </span>
+                      {entryBmi !== null && (
+                        <span className="text-[#527062] font-mono tabular-nums">
+                          BMI {entryBmi}
+                        </span>
+                      )}
+                      {entry.notes && (
+                        <span className="ml-2 text-[#6B8779]">· {entry.notes}</span>
+                      )}
+                    </div>
+                    {onDelete && (
+                      <button
+                        type="button"
+                        onClick={() => onDelete(entry.id)}
+                        aria-label={`Delete weigh-in ${entry.logDate}`}
+                        className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center text-[#6B8779] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          <PaginationControls
+            totalItems={filteredHistory.length}
+            page={paginatedHistory.safePage}
+            pageSize={historyPageSize}
+            onPageChange={setHistoryPage}
+            onPageSizeChange={(size) => {
+              setHistoryPageSize(size);
+              setHistoryPage(1);
+            }}
+            label="weigh-ins"
+          />
         </div>
       )}
     </div>

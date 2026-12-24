@@ -1,7 +1,24 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Award, Flame, Scale, Target, TrendingDown } from 'lucide-react';
 import type { AnalyticsResponse, WeightLogEntry } from '../types.ts';
 import { WeightTrendChart } from './WeightTrendChart.tsx';
+import {
+  PaginationControls,
+  SearchInput,
+  SortSelect,
+  paginateList,
+  type PageSizeOption,
+  type SortOption,
+} from './ListControls.tsx';
+
+const TOP_FOOD_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'count_desc', label: 'Most Logged' },
+  { value: 'count_asc', label: 'Least Logged' },
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'net_asc', label: 'Net Carbs (Low–High)' },
+  { value: 'net_desc', label: 'Net Carbs (High–Low)' },
+];
 
 interface AnalyticsViewProps {
   analytics: AnalyticsResponse | null;
@@ -26,6 +43,39 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [metricOverride, setMetricOverride] = useState<'auto' | 'carbs' | 'calories'>('auto');
+  const [foodSearch, setFoodSearch] = useState('');
+  const [foodSort, setFoodSort] = useState('count_desc');
+  const [foodPageSize, setFoodPageSize] = useState<PageSizeOption>('25');
+  const [foodPage, setFoodPage] = useState(1);
+
+  const filteredTopFoods = useMemo(() => {
+    const list = analytics?.topFoods ?? [];
+    const q = foodSearch.trim().toLowerCase();
+    const matched = q ? list.filter((f) => f.name.toLowerCase().includes(q)) : list;
+    const sorted = [...matched];
+    sorted.sort((a, b) => {
+      switch (foodSort) {
+        case 'count_asc':
+          return a.count - b.count || a.name.localeCompare(b.name);
+        case 'name_asc':
+          return a.name.localeCompare(b.name);
+        case 'name_desc':
+          return b.name.localeCompare(a.name);
+        case 'net_asc':
+          return a.avgNetCarbs - b.avgNetCarbs || a.name.localeCompare(b.name);
+        case 'net_desc':
+          return b.avgNetCarbs - a.avgNetCarbs || a.name.localeCompare(b.name);
+        default:
+          return b.count - a.count || a.name.localeCompare(b.name);
+      }
+    });
+    return sorted;
+  }, [analytics?.topFoods, foodSearch, foodSort]);
+
+  const paginatedTopFoods = useMemo(
+    () => paginateList(filteredTopFoods, foodPage, foodPageSize),
+    [filteredTopFoods, foodPage, foodPageSize]
+  );
 
   if (loading || !analytics) {
     return (
@@ -353,17 +403,61 @@ export const AnalyticsView: React.FC<AnalyticsViewProps> = ({
               No logged foods in this period yet.
             </p>
           ) : (
-            <div className="mt-4 divide-y divide-[#EDF5EF]">
-              {topFoods.map((food) => (
-                <div key={food.name} className="py-2.5 flex items-center justify-between gap-3">
-                  <span className="text-sm font-medium text-[#132A20] truncate">
-                    {food.name}
-                  </span>
-                  <span className="font-mono text-xs text-[#527062] tabular-nums shrink-0">
-                    {food.count}× · {food.avgNetCarbs}g net avg
-                  </span>
+            <div className="mt-4 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <SearchInput
+                  value={foodSearch}
+                  onChange={(v) => {
+                    setFoodSearch(v);
+                    setFoodPage(1);
+                  }}
+                  placeholder="Search logged foods..."
+                  ariaLabel="Search most logged foods"
+                  className="flex-1 min-w-[160px]"
+                  compact
+                />
+                <SortSelect
+                  value={foodSort}
+                  onChange={(v) => {
+                    setFoodSort(v);
+                    setFoodPage(1);
+                  }}
+                  options={TOP_FOOD_SORT_OPTIONS}
+                  label="most logged foods"
+                  compact
+                />
+              </div>
+
+              {paginatedTopFoods.items.length === 0 ? (
+                <p className="py-4 text-center text-xs text-[#6B8779]">
+                  No foods match &ldquo;{foodSearch}&rdquo;.
+                </p>
+              ) : (
+                <div className="divide-y divide-[#EDF5EF]">
+                  {paginatedTopFoods.items.map((food) => (
+                    <div key={food.name} className="py-2.5 flex items-center justify-between gap-3">
+                      <span className="text-sm font-medium text-[#132A20] truncate">
+                        {food.name}
+                      </span>
+                      <span className="font-mono text-xs text-[#527062] tabular-nums shrink-0">
+                        {food.count}× · {food.avgNetCarbs}g net avg
+                      </span>
+                    </div>
+                  ))}
                 </div>
-              ))}
+              )}
+
+              <PaginationControls
+                totalItems={filteredTopFoods.length}
+                page={paginatedTopFoods.safePage}
+                pageSize={foodPageSize}
+                onPageChange={setFoodPage}
+                onPageSizeChange={(size) => {
+                  setFoodPageSize(size);
+                  setFoodPage(1);
+                }}
+                label="logged foods"
+              />
             </div>
           )}
         </div>

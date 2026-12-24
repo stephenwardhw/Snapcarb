@@ -3,8 +3,6 @@ import {
   AlertTriangle,
   Camera,
   Check,
-  ChevronLeft,
-  ChevronRight,
   Copy,
   Edit3,
   Globe,
@@ -13,16 +11,22 @@ import {
   Plus,
   RefreshCw,
   ScanBarcode,
-  Search,
   Shield,
   Sparkles,
   Trash2,
   UserCheck,
   UserX,
-  X,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase.ts';
 import { IngredientFormModal } from './IngredientFormModal.tsx';
+import {
+  PaginationControls,
+  SearchInput,
+  SortSelect,
+  paginateList,
+  type PageSizeOption,
+  type SortOption,
+} from './ListControls.tsx';
 import type {
   AppPolicy,
   AuditLogRow,
@@ -71,96 +75,43 @@ interface AdminViewProps {
   ) => Promise<NutritionLabelResult>;
 }
 
-const PAGE_SIZE_OPTIONS = [
-  { value: '25', label: '25' },
-  { value: '50', label: '50' },
-  { value: '100', label: '100' },
-  { value: '250', label: '250' },
-  { value: '1000', label: '1000' },
-  { value: 'all', label: 'All' },
-] as const;
+const USER_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'email_asc', label: 'Email (A–Z)' },
+  { value: 'role', label: 'Role' },
+  { value: 'meals_desc', label: 'Meals (High–Low)' },
+  { value: 'logs_desc', label: 'Logs (High–Low)' },
+  { value: 'status', label: 'Status' },
+];
 
-type PageSizeOption = (typeof PAGE_SIZE_OPTIONS)[number]['value'];
+const ADMIN_MEAL_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'net_asc', label: 'Net Carbs (Low–High)' },
+  { value: 'net_desc', label: 'Net Carbs (High–Low)' },
+  { value: 'author_asc', label: 'Author (A–Z)' },
+  { value: 'category_asc', label: 'Category (A–Z)' },
+  { value: 'featured', label: 'Featured First' },
+];
 
-function PaginationControls({
-  totalItems,
-  page,
-  pageSize,
-  onPageChange,
-  onPageSizeChange,
-  label,
-}: {
-  totalItems: number;
-  page: number;
-  pageSize: PageSizeOption;
-  onPageChange: (nextPage: number) => void;
-  onPageSizeChange: (nextSize: PageSizeOption) => void;
-  label: string;
-}) {
-  const numericSize = pageSize === 'all' ? Math.max(1, totalItems) : Number(pageSize);
-  const totalPages = pageSize === 'all' ? 1 : Math.max(1, Math.ceil(totalItems / numericSize));
-  const safePage = Math.min(Math.max(1, page), totalPages);
-  const start = totalItems === 0 ? 0 : (safePage - 1) * numericSize + 1;
-  const end =
-    totalItems === 0
-      ? 0
-      : pageSize === 'all'
-        ? totalItems
-        : Math.min(totalItems, safePage * numericSize);
+const ADMIN_ING_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'cal_asc', label: 'Calories (Low–High)' },
+  { value: 'cal_desc', label: 'Calories (High–Low)' },
+  { value: 'net_asc', label: 'Net Carbs (Low–High)' },
+  { value: 'net_desc', label: 'Net Carbs (High–Low)' },
+  { value: 'category_asc', label: 'Category (A–Z)' },
+  { value: 'scope', label: 'Global First' },
+];
 
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#EDF5EF] text-xs text-[#527062]">
-      <div className="flex flex-wrap items-center gap-3">
-        <span className="font-mono tabular-nums">
-          {totalItems === 0 ? '0 results' : `Showing ${start}–${end} of ${totalItems}`}
-        </span>
-        <label className="inline-flex items-center gap-1.5">
-          <span>Show</span>
-          <select
-            aria-label={`${label} per page`}
-            value={pageSize}
-            onChange={(e) => onPageSizeChange(e.target.value as PageSizeOption)}
-            className="min-h-[34px] px-2 rounded-lg border border-[#D4E2D7] bg-white font-mono text-xs font-semibold text-[#132A20] cursor-pointer"
-          >
-            {PAGE_SIZE_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      {totalPages > 1 && (
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            disabled={safePage <= 1}
-            onClick={() => onPageChange(safePage - 1)}
-            aria-label={`Previous ${label} page`}
-            className="min-h-[34px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white hover:bg-[#F6FAF7] text-[#132A20] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-          >
-            <ChevronLeft className="w-3.5 h-3.5" />
-            <span>Prev</span>
-          </button>
-          <span className="font-mono tabular-nums font-semibold text-[#132A20]">
-            {safePage} / {totalPages}
-          </span>
-          <button
-            type="button"
-            disabled={safePage >= totalPages}
-            onClick={() => onPageChange(safePage + 1)}
-            aria-label={`Next ${label} page`}
-            className="min-h-[34px] px-2.5 rounded-lg border border-[#D4E2D7] bg-white hover:bg-[#F6FAF7] text-[#132A20] font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
-          >
-            <span>Next</span>
-            <ChevronRight className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-    </div>
-  );
-}
+const LOG_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'newest', label: 'Newest First' },
+  { value: 'oldest', label: 'Oldest First' },
+  { value: 'level', label: 'Severity / Level' },
+  { value: 'category_asc', label: 'Category (A–Z)' },
+];
 
 export const AdminView: React.FC<AdminViewProps> = ({
   currentUserId,
@@ -231,68 +182,187 @@ export const AdminView: React.FC<AdminViewProps> = ({
   const [ingModalMode, setIngModalMode] = useState<'barcode' | 'label' | null>(null);
   const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
 
-  // Search & pagination for Content tab (meals and ingredients)
+  // Search, sort & pagination for Users tab
+  const [userSearch, setUserSearch] = useState('');
+  const [userSort, setUserSort] = useState('name_asc');
+  const [userPageSize, setUserPageSize] = useState<PageSizeOption>('25');
+  const [userPage, setUserPage] = useState(1);
+
+  // Search, sort & pagination for Content tab (meals and ingredients)
   const [mealSearch, setMealSearch] = useState('');
+  const [mealSort, setMealSort] = useState('name_asc');
   const [mealPageSize, setMealPageSize] = useState<PageSizeOption>('25');
   const [mealPage, setMealPage] = useState(1);
 
   const [ingSearch, setIngSearch] = useState('');
+  const [ingSort, setIngSort] = useState('name_asc');
   const [ingPageSize, setIngPageSize] = useState<PageSizeOption>('25');
   const [ingPage, setIngPage] = useState(1);
 
+  // Search, sort & pagination for Audit Logs tab
+  const [logSearch, setLogSearch] = useState('');
+  const [logSort, setLogSort] = useState('newest');
+  const [logPageSize, setLogPageSize] = useState<PageSizeOption>('25');
+  const [logPage, setLogPage] = useState(1);
+
+  const filteredUsers = useMemo(() => {
+    const q = userSearch.trim().toLowerCase();
+    const list = !q
+      ? usersList
+      : usersList.filter((u) => {
+          const status = u.isActive ? 'active' : 'suspended';
+          return (
+            u.displayName.toLowerCase().includes(q) ||
+            u.email.toLowerCase().includes(q) ||
+            u.role.toLowerCase().includes(q) ||
+            status.includes(q)
+          );
+        });
+    const sorted = [...list];
+    const roleRank = (r: string) => (r === 'admin' ? 0 : r === 'creator' ? 1 : 2);
+    sorted.sort((a, b) => {
+      switch (userSort) {
+        case 'name_desc':
+          return b.displayName.localeCompare(a.displayName);
+        case 'email_asc':
+          return a.email.localeCompare(b.email);
+        case 'role':
+          return roleRank(a.role) - roleRank(b.role) || a.displayName.localeCompare(b.displayName);
+        case 'meals_desc':
+          return b.mealCount - a.mealCount || a.displayName.localeCompare(b.displayName);
+        case 'logs_desc':
+          return b.logCount - a.logCount || a.displayName.localeCompare(b.displayName);
+        case 'status':
+          return Number(b.isActive) - Number(a.isActive) || a.displayName.localeCompare(b.displayName);
+        default:
+          return a.displayName.localeCompare(b.displayName);
+      }
+    });
+    return sorted;
+  }, [usersList, userSearch, userSort]);
+
+  const userPageData = useMemo(
+    () => paginateList(filteredUsers, userPage, userPageSize),
+    [filteredUsers, userPage, userPageSize]
+  );
+
   const filteredMeals = useMemo(() => {
     const q = mealSearch.trim().toLowerCase();
-    if (!q) return mealsList;
-    return mealsList.filter(
-      (m) =>
-        m.name.toLowerCase().includes(q) ||
-        m.category.toLowerCase().includes(q) ||
-        m.authorName.toLowerCase().includes(q) ||
-        m.authorEmail.toLowerCase().includes(q) ||
-        m.shareCode.toLowerCase().includes(q)
-    );
-  }, [mealsList, mealSearch]);
+    const list = !q
+      ? mealsList
+      : mealsList.filter(
+          (m) =>
+            m.name.toLowerCase().includes(q) ||
+            m.category.toLowerCase().includes(q) ||
+            m.authorName.toLowerCase().includes(q) ||
+            m.authorEmail.toLowerCase().includes(q) ||
+            m.shareCode.toLowerCase().includes(q)
+        );
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      switch (mealSort) {
+        case 'name_desc':
+          return b.name.localeCompare(a.name);
+        case 'net_asc':
+          return a.totalNetCarbs - b.totalNetCarbs;
+        case 'net_desc':
+          return b.totalNetCarbs - a.totalNetCarbs;
+        case 'author_asc':
+          return a.authorName.localeCompare(b.authorName) || a.name.localeCompare(b.name);
+        case 'category_asc':
+          return a.category.localeCompare(b.category) || a.name.localeCompare(b.name);
+        case 'featured':
+          return Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured)) || a.name.localeCompare(b.name);
+        default:
+          return a.name.localeCompare(b.name);
+      }
+    });
+    return sorted;
+  }, [mealsList, mealSearch, mealSort]);
 
-  const mealTotalPages =
-    mealPageSize === 'all'
-      ? 1
-      : Math.max(1, Math.ceil(filteredMeals.length / Number(mealPageSize)));
-  const safeMealPage = Math.min(mealPage, mealTotalPages);
-
-  const paginatedMeals = useMemo(() => {
-    if (mealPageSize === 'all') return filteredMeals;
-    const size = Number(mealPageSize);
-    const start = (safeMealPage - 1) * size;
-    return filteredMeals.slice(start, start + size);
-  }, [filteredMeals, mealPageSize, safeMealPage]);
+  const mealPageData = useMemo(
+    () => paginateList(filteredMeals, mealPage, mealPageSize),
+    [filteredMeals, mealPage, mealPageSize]
+  );
 
   const filteredIngredients = useMemo(() => {
     const q = ingSearch.trim().toLowerCase();
-    if (!q) return ingredientsList;
-    return ingredientsList.filter((ing) => {
-      const scope = ing.isGlobal ? 'global' : 'shared';
-      return (
-        ing.name.toLowerCase().includes(q) ||
-        ing.category.toLowerCase().includes(q) ||
-        (ing.authorName ?? '').toLowerCase().includes(q) ||
-        (ing.barcode ?? '').includes(q) ||
-        scope.includes(q)
-      );
+    const list = !q
+      ? ingredientsList
+      : ingredientsList.filter((ing) => {
+          const scope = ing.isGlobal ? 'global' : 'shared';
+          return (
+            ing.name.toLowerCase().includes(q) ||
+            ing.category.toLowerCase().includes(q) ||
+            (ing.authorName ?? '').toLowerCase().includes(q) ||
+            (ing.barcode ?? '').includes(q) ||
+            scope.includes(q)
+          );
+        });
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      const aNet = Math.max(0, a.totalCarbsPer100g - a.fiberPer100g);
+      const bNet = Math.max(0, b.totalCarbsPer100g - b.fiberPer100g);
+      switch (ingSort) {
+        case 'name_desc':
+          return b.name.localeCompare(a.name);
+        case 'cal_asc':
+          return a.caloriesPer100g - b.caloriesPer100g || a.name.localeCompare(b.name);
+        case 'cal_desc':
+          return b.caloriesPer100g - a.caloriesPer100g || a.name.localeCompare(b.name);
+        case 'net_asc':
+          return aNet - bNet || a.name.localeCompare(b.name);
+        case 'net_desc':
+          return bNet - aNet || a.name.localeCompare(b.name);
+        case 'category_asc':
+          return a.category.localeCompare(b.category) || a.name.localeCompare(b.name);
+        case 'scope':
+          return Number(Boolean(b.isGlobal)) - Number(Boolean(a.isGlobal)) || a.name.localeCompare(b.name);
+        default:
+          return a.name.localeCompare(b.name);
+      }
     });
-  }, [ingredientsList, ingSearch]);
+    return sorted;
+  }, [ingredientsList, ingSearch, ingSort]);
 
-  const ingTotalPages =
-    ingPageSize === 'all'
-      ? 1
-      : Math.max(1, Math.ceil(filteredIngredients.length / Number(ingPageSize)));
-  const safeIngPage = Math.min(ingPage, ingTotalPages);
+  const ingPageData = useMemo(
+    () => paginateList(filteredIngredients, ingPage, ingPageSize),
+    [filteredIngredients, ingPage, ingPageSize]
+  );
 
-  const paginatedIngredients = useMemo(() => {
-    if (ingPageSize === 'all') return filteredIngredients;
-    const size = Number(ingPageSize);
-    const start = (safeIngPage - 1) * size;
-    return filteredIngredients.slice(start, start + size);
-  }, [filteredIngredients, ingPageSize, safeIngPage]);
+  const filteredLogs = useMemo(() => {
+    const q = logSearch.trim().toLowerCase();
+    const list = !q
+      ? auditRows
+      : auditRows.filter(
+          (row) =>
+            row.level.toLowerCase().includes(q) ||
+            row.category.toLowerCase().includes(q) ||
+            row.message.toLowerCase().includes(q) ||
+            row.actorEmail.toLowerCase().includes(q) ||
+            (row.ipAddress ?? '').toLowerCase().includes(q)
+        );
+    const sorted = [...list];
+    const levelRank = (l: string) => (l === 'SECURITY' ? 0 : l === 'ERROR' ? 1 : l === 'WARN' ? 2 : 3);
+    sorted.sort((a, b) => {
+      switch (logSort) {
+        case 'oldest':
+          return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+        case 'level':
+          return levelRank(a.level) - levelRank(b.level) || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        case 'category_asc':
+          return a.category.localeCompare(b.category) || new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        default:
+          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      }
+    });
+    return sorted;
+  }, [auditRows, logSearch, logSort]);
+
+  const logPageData = useMemo(
+    () => paginateList(filteredLogs, logPage, logPageSize),
+    [filteredLogs, logPage, logPageSize]
+  );
 
   const loadAdminData = useCallback(async () => {
     setLoading(true);
@@ -700,6 +770,38 @@ export const AdminView: React.FC<AdminViewProps> = ({
           )}
 
           <div className="bg-white rounded-2xl border border-[#E2EBE4] overflow-hidden">
+            <div className="p-4 border-b border-[#EDF5EF] flex flex-wrap items-center justify-between gap-2.5">
+              <h3 className="font-display text-base font-bold text-[#132A20]">
+                Accounts (
+                {userSearch.trim()
+                  ? `${filteredUsers.length} of ${usersList.length}`
+                  : usersList.length}
+                )
+              </h3>
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <SearchInput
+                  value={userSearch}
+                  onChange={(v) => {
+                    setUserSearch(v);
+                    setUserPage(1);
+                  }}
+                  placeholder="Search name, email, role..."
+                  ariaLabel="Search users"
+                  className="flex-1 sm:w-64"
+                  compact
+                />
+                <SortSelect
+                  value={userSort}
+                  onChange={(v) => {
+                    setUserSort(v);
+                    setUserPage(1);
+                  }}
+                  options={USER_SORT_OPTIONS}
+                  label="users"
+                  compact
+                />
+              </div>
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
                 <thead>
@@ -713,9 +815,16 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EDF5EF]">
-                  {usersList.map((u) => {
-                    const isSelf = u.id === currentUserId;
-                    return (
+                  {userPageData.items.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="py-6 text-center text-xs text-[#527062]">
+                        No users match &ldquo;{userSearch}&rdquo;.
+                      </td>
+                    </tr>
+                  ) : (
+                    userPageData.items.map((u) => {
+                      const isSelf = u.id === currentUserId;
+                      return (
                       <tr key={u.id} className="hover:bg-[#F6FAF7]/60">
                         <td className="py-3 px-4">
                           <div className="font-semibold text-[#132A20]">{u.displayName}</div>
@@ -826,9 +935,23 @@ export const AdminView: React.FC<AdminViewProps> = ({
                         </td>
                       </tr>
                     );
-                  })}
+                    })
+                  )}
                 </tbody>
               </table>
+            </div>
+            <div className="px-4 pb-3">
+              <PaginationControls
+                totalItems={filteredUsers.length}
+                page={userPageData.safePage}
+                pageSize={userPageSize}
+                onPageChange={setUserPage}
+                onPageSizeChange={(size) => {
+                  setUserPageSize(size);
+                  setUserPage(1);
+                }}
+                label="users"
+              />
             </div>
           </div>
         </div>
@@ -846,36 +969,32 @@ export const AdminView: React.FC<AdminViewProps> = ({
                   : mealsList.length}
                 )
               </h3>
-              <div className="relative w-full sm:w-72">
-                <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <SearchInput
                   value={mealSearch}
-                  onChange={(e) => {
-                    setMealSearch(e.target.value);
+                  onChange={(v) => {
+                    setMealSearch(v);
                     setMealPage(1);
                   }}
                   placeholder="Search name, author, code..."
-                  aria-label="Search meals"
-                  className="w-full min-h-[38px] pl-9 pr-8 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] focus:bg-white text-xs text-[#132A20] focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                  ariaLabel="Search meals"
+                  className="flex-1 sm:w-64"
+                  compact
                 />
-                {mealSearch && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMealSearch('');
-                      setMealPage(1);
-                    }}
-                    aria-label="Clear meal search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#6B8779] hover:text-[#132A20] cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
+                <SortSelect
+                  value={mealSort}
+                  onChange={(v) => {
+                    setMealSort(v);
+                    setMealPage(1);
+                  }}
+                  options={ADMIN_MEAL_SORT_OPTIONS}
+                  label="meals"
+                  compact
+                />
               </div>
             </div>
 
-            {paginatedMeals.length === 0 ? (
+            {mealPageData.items.length === 0 ? (
               <p className="py-6 text-center text-sm text-[#527062]">
                 {mealSearch.trim()
                   ? `No meals match "${mealSearch.trim()}".`
@@ -883,7 +1002,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </p>
             ) : (
               <div className="divide-y divide-[#EDF5EF]">
-                {paginatedMeals.map((m) => (
+                {mealPageData.items.map((m) => (
                   <div key={m.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <p className="text-sm font-semibold text-[#132A20]">{m.name}</p>
@@ -937,7 +1056,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
             <PaginationControls
               totalItems={filteredMeals.length}
-              page={safeMealPage}
+              page={mealPageData.safePage}
               pageSize={mealPageSize}
               onPageChange={setMealPage}
               onPageSizeChange={(size) => {
@@ -1003,35 +1122,31 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </div>
             </div>
 
-            <div className="relative w-full sm:w-80">
-              <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="text"
+            <div className="flex flex-wrap items-center gap-2">
+              <SearchInput
                 value={ingSearch}
-                onChange={(e) => {
-                  setIngSearch(e.target.value);
+                onChange={(v) => {
+                  setIngSearch(v);
                   setIngPage(1);
                 }}
                 placeholder="Search name, category, barcode, author..."
-                aria-label="Search ingredients"
-                className="w-full min-h-[38px] pl-9 pr-8 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] focus:bg-white text-xs text-[#132A20] focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                ariaLabel="Search ingredients"
+                className="flex-1 sm:max-w-xs min-w-[200px]"
+                compact
               />
-              {ingSearch && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIngSearch('');
-                    setIngPage(1);
-                  }}
-                  aria-label="Clear ingredient search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-[#6B8779] hover:text-[#132A20] cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+              <SortSelect
+                value={ingSort}
+                onChange={(v) => {
+                  setIngSort(v);
+                  setIngPage(1);
+                }}
+                options={ADMIN_ING_SORT_OPTIONS}
+                label="ingredients"
+                compact
+              />
             </div>
 
-            {paginatedIngredients.length === 0 ? (
+            {ingPageData.items.length === 0 ? (
               <p className="py-6 text-center text-sm text-[#527062]">
                 {ingSearch.trim()
                   ? `No ingredients match "${ingSearch.trim()}".`
@@ -1039,7 +1154,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
               </p>
             ) : (
               <div className="divide-y divide-[#EDF5EF]">
-                {paginatedIngredients.map((ing) => (
+                {ingPageData.items.map((ing) => (
                   <div key={ing.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
                     <div className="min-w-0">
                       <span className="font-semibold text-[#132A20]">{ing.name}</span>
@@ -1079,7 +1194,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
             <PaginationControls
               totalItems={filteredIngredients.length}
-              page={safeIngPage}
+              page={ingPageData.safePage}
               pageSize={ingPageSize}
               onPageChange={setIngPage}
               onPageSizeChange={(size) => {
@@ -1281,20 +1396,53 @@ export const AdminView: React.FC<AdminViewProps> = ({
       )}
 
       {!loading && tab === 'logs' && (
-        <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="font-display text-lg font-bold text-[#132A20]">
-              Recent Security &amp; PM2 Audit Events
-            </h3>
-            <span className="text-xs text-[#527062]">
-              Mirrored to PM2 stdout/stderr logs
-            </span>
+        <div className="bg-white rounded-2xl border border-[#E2EBE4] p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-lg font-bold text-[#132A20]">
+                Recent Security &amp; PM2 Audit Events (
+                {logSearch.trim()
+                  ? `${filteredLogs.length} of ${auditRows.length}`
+                  : auditRows.length}
+                )
+              </h3>
+              <span className="text-xs text-[#527062]">
+                Mirrored to PM2 stdout/stderr logs
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+              <SearchInput
+                value={logSearch}
+                onChange={(v) => {
+                  setLogSearch(v);
+                  setLogPage(1);
+                }}
+                placeholder="Search level, message, user, IP..."
+                ariaLabel="Search audit logs"
+                className="flex-1 sm:w-64"
+                compact
+              />
+              <SortSelect
+                value={logSort}
+                onChange={(v) => {
+                  setLogSort(v);
+                  setLogPage(1);
+                }}
+                options={LOG_SORT_OPTIONS}
+                label="audit logs"
+                compact
+              />
+            </div>
           </div>
-          {auditRows.length === 0 ? (
-            <p className="text-sm text-[#6B8779] py-4">No audit events recorded yet.</p>
+          {logPageData.items.length === 0 ? (
+            <p className="text-sm text-[#6B8779] py-4">
+              {logSearch.trim()
+                ? `No audit events match "${logSearch.trim()}".`
+                : 'No audit events recorded yet.'}
+            </p>
           ) : (
-            <div className="divide-y divide-[#EDF5EF] max-h-[460px] overflow-y-auto">
-              {auditRows.map((row) => (
+            <div className="divide-y divide-[#EDF5EF]">
+              {logPageData.items.map((row) => (
                 <div key={row.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                   <div>
                     <span className={`font-mono font-semibold mr-2 ${row.level === 'SECURITY' ? 'text-[#EA580C]' : row.level === 'WARN' ? 'text-[#D97706]' : 'text-[#15803D]'}`}>
@@ -1309,6 +1457,17 @@ export const AdminView: React.FC<AdminViewProps> = ({
               ))}
             </div>
           )}
+          <PaginationControls
+            totalItems={filteredLogs.length}
+            page={logPageData.safePage}
+            pageSize={logPageSize}
+            onPageChange={setLogPage}
+            onPageSizeChange={(size) => {
+              setLogPageSize(size);
+              setLogPage(1);
+            }}
+            label="audit logs"
+          />
         </div>
       )}
 

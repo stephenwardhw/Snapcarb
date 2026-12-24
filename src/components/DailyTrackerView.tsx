@@ -10,7 +10,6 @@ import {
   Loader2,
   Plus,
   ScanBarcode,
-  Search,
   Star,
   Trash2,
   Utensils,
@@ -18,6 +17,36 @@ import {
 } from 'lucide-react';
 import { MacroRing } from './MacroRing.tsx';
 import { IngredientFormModal } from './IngredientFormModal.tsx';
+import {
+  PaginationControls,
+  SearchInput,
+  SortSelect,
+  paginateList,
+  type PageSizeOption,
+  type SortOption,
+} from './ListControls.tsx';
+
+const LOG_MEAL_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'net_asc', label: 'Net Carbs (Low–High)' },
+  { value: 'net_desc', label: 'Net Carbs (High–Low)' },
+  { value: 'cal_asc', label: 'Calories (Low–High)' },
+  { value: 'cal_desc', label: 'Calories (High–Low)' },
+  { value: 'category_asc', label: 'Category (A–Z)' },
+];
+
+const LOG_ING_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'fav_name', label: 'Favorites First' },
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'net_asc', label: 'Net Carbs (Low–High)' },
+  { value: 'net_desc', label: 'Net Carbs (High–Low)' },
+  { value: 'cal_asc', label: 'Calories (Low–High)' },
+  { value: 'cal_desc', label: 'Calories (High–Low)' },
+  { value: 'protein_desc', label: 'Protein (High–Low)' },
+  { value: 'category_asc', label: 'Category (A–Z)' },
+];
 import type {
   DailyLogEntry,
   Ingredient,
@@ -141,9 +170,11 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   const [logMode, setLogMode] = useState<'meal' | 'ingredient' | 'custom'>('meal');
   const [mealSlot, setMealSlot] = useState<string>('Lunch');
   const [mealSearch, setMealSearch] = useState('');
+  const [mealSort, setMealSort] = useState('name_asc');
   const [selectedMealId, setSelectedMealId] = useState<number>(0);
   const [servings, setServings] = useState<string>('1');
   const [ingredientSearch, setIngredientSearch] = useState('');
+  const [ingredientSort, setIngredientSort] = useState('fav_name');
   const [selectedIngId, setSelectedIngId] = useState<number>(0);
   const [ingQty, setIngQty] = useState<string>('100');
   const [ingUnit, setIngUnit] = useState<string>('g');
@@ -151,6 +182,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   // Quick Entry (pulls from Favorite Ingredients + optional one-off manual entry)
   const [selectedFavIngId, setSelectedFavIngId] = useState<number>(0);
   const [favSearch, setFavSearch] = useState('');
+  const [favSort, setFavSort] = useState('name_asc');
   const [quickManualMode, setQuickManualMode] = useState(false);
   const [customName, setCustomName] = useState('');
   const [customServingNote, setCustomServingNote] = useState('1 serving');
@@ -170,6 +202,9 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
   const [manageIngOpen, setManageIngOpen] = useState(false);
   const [ingManagerTab, setIngManagerTab] = useState<'favorites' | 'all'>('favorites');
   const [ingManagerSearch, setIngManagerSearch] = useState('');
+  const [ingManagerSort, setIngManagerSort] = useState('fav_name');
+  const [ingManagerPageSize, setIngManagerPageSize] = useState<PageSizeOption>('25');
+  const [ingManagerPage, setIngManagerPage] = useState(1);
   const [ingManagerError, setIngManagerError] = useState<string | null>(null);
   const [deletingIngId, setDeletingIngId] = useState<number | null>(null);
 
@@ -214,20 +249,51 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
     [ingredients]
   );
 
+  const sortIngredientsList = (list: Ingredient[], sortKey: string) => {
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      const aSrv = getIngredientServingMacros(a, 1);
+      const bSrv = getIngredientServingMacros(b, 1);
+      switch (sortKey) {
+        case 'name_asc':
+          return a.name.localeCompare(b.name);
+        case 'name_desc':
+          return b.name.localeCompare(a.name);
+        case 'net_asc':
+          return aSrv.netCarbs - bSrv.netCarbs || a.name.localeCompare(b.name);
+        case 'net_desc':
+          return bSrv.netCarbs - aSrv.netCarbs || a.name.localeCompare(b.name);
+        case 'cal_asc':
+          return aSrv.calories - bSrv.calories || a.name.localeCompare(b.name);
+        case 'cal_desc':
+          return bSrv.calories - aSrv.calories || a.name.localeCompare(b.name);
+        case 'protein_desc':
+          return bSrv.protein - aSrv.protein || a.name.localeCompare(b.name);
+        case 'category_asc':
+          return a.category.localeCompare(b.category) || a.name.localeCompare(b.name);
+        default:
+          return Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite)) || a.name.localeCompare(b.name);
+      }
+    });
+    return sorted;
+  };
+
   const filteredFavorites = useMemo(() => {
     const q = favSearch.trim().toLowerCase();
-    if (!q) return favoriteIngredients;
-    return favoriteIngredients.filter(
-      (i) =>
-        i.name.toLowerCase().includes(q) ||
-        i.category.toLowerCase().includes(q) ||
-        (i.barcode ?? '').includes(q)
-    );
-  }, [favoriteIngredients, favSearch]);
+    const list = !q
+      ? favoriteIngredients
+      : favoriteIngredients.filter(
+          (i) =>
+            i.name.toLowerCase().includes(q) ||
+            i.category.toLowerCase().includes(q) ||
+            (i.barcode ?? '').includes(q)
+        );
+    return sortIngredientsList(list, favSort);
+  }, [favoriteIngredients, favSearch, favSort]);
 
   const managerIngredients = useMemo(() => {
     const q = ingManagerSearch.trim().toLowerCase();
-    return ingredients.filter((i) => {
+    const list = ingredients.filter((i) => {
       if (ingManagerTab === 'favorites' && !i.isFavorite) return false;
       if (!q) return true;
       return (
@@ -237,29 +303,60 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
         (i.barcode ?? '').includes(q)
       );
     });
-  }, [ingredients, ingManagerTab, ingManagerSearch]);
+    return sortIngredientsList(list, ingManagerSort);
+  }, [ingredients, ingManagerTab, ingManagerSearch, ingManagerSort]);
+
+  const paginatedManagerIngredients = useMemo(
+    () => paginateList(managerIngredients, ingManagerPage, ingManagerPageSize),
+    [managerIngredients, ingManagerPage, ingManagerPageSize]
+  );
 
   const filteredMeals = useMemo(() => {
     const q = mealSearch.trim().toLowerCase();
-    if (!q) return allAvailableMeals;
-    return allAvailableMeals.filter(
-      (m) =>
-        m.name.toLowerCase().includes(q) ||
-        m.category.toLowerCase().includes(q) ||
-        m.description.toLowerCase().includes(q)
-    );
-  }, [allAvailableMeals, mealSearch]);
+    const list = !q
+      ? allAvailableMeals
+      : allAvailableMeals.filter(
+          (m) =>
+            m.name.toLowerCase().includes(q) ||
+            m.category.toLowerCase().includes(q) ||
+            m.description.toLowerCase().includes(q)
+        );
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      const aSrv = Math.max(0.5, a.servings);
+      const bSrv = Math.max(0.5, b.servings);
+      switch (mealSort) {
+        case 'name_desc':
+          return b.name.localeCompare(a.name);
+        case 'net_asc':
+          return a.totalNetCarbs / aSrv - b.totalNetCarbs / bSrv;
+        case 'net_desc':
+          return b.totalNetCarbs / bSrv - a.totalNetCarbs / aSrv;
+        case 'cal_asc':
+          return a.totalCalories / aSrv - b.totalCalories / bSrv;
+        case 'cal_desc':
+          return b.totalCalories / bSrv - a.totalCalories / aSrv;
+        case 'category_asc':
+          return a.category.localeCompare(b.category) || a.name.localeCompare(b.name);
+        default:
+          return a.name.localeCompare(b.name);
+      }
+    });
+    return sorted;
+  }, [allAvailableMeals, mealSearch, mealSort]);
 
   const filteredIngredients = useMemo(() => {
     const q = ingredientSearch.trim().toLowerCase();
-    if (!q) return ingredients;
-    return ingredients.filter(
-      (i) =>
-        i.name.toLowerCase().includes(q) ||
-        i.category.toLowerCase().includes(q) ||
-        (i.barcode ?? '').includes(q)
-    );
-  }, [ingredients, ingredientSearch]);
+    const list = !q
+      ? ingredients
+      : ingredients.filter(
+          (i) =>
+            i.name.toLowerCase().includes(q) ||
+            i.category.toLowerCase().includes(q) ||
+            (i.barcode ?? '').includes(q)
+        );
+    return sortIngredientsList(list, ingredientSort);
+  }, [ingredients, ingredientSearch, ingredientSort]);
 
   const activeMeal =
     filteredMeals.find((m) => m.id === selectedMealId) ?? filteredMeals[0];
@@ -1102,16 +1199,21 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 <div className="space-y-2.5">
                   <div>
                     <label className="block text-xs font-semibold text-[#476355] mb-1">
-                      Search Saved Meals
+                      Search &amp; Sort Saved Meals
                     </label>
-                    <div className="relative">
-                      <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        placeholder="Filter by meal name, category, or keyword..."
+                    <div className="flex flex-wrap items-center gap-2">
+                      <SearchInput
                         value={mealSearch}
-                        onChange={(e) => setMealSearch(e.target.value)}
-                        className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                        onChange={setMealSearch}
+                        placeholder="Filter by meal name, category, or keyword..."
+                        ariaLabel="Search saved meals"
+                        className="flex-1 min-w-[160px]"
+                      />
+                      <SortSelect
+                        value={mealSort}
+                        onChange={setMealSort}
+                        options={LOG_MEAL_SORT_OPTIONS}
+                        label="saved meals"
                       />
                     </div>
                   </div>
@@ -1148,27 +1250,22 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 <div className="space-y-3">
                   <div>
                     <label className="block text-xs font-semibold text-[#476355] mb-1">
-                      Search Ingredients
+                      Search &amp; Sort Ingredients
                     </label>
-                    <div className="relative">
-                      <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        placeholder="Filter by ingredient name or category..."
+                    <div className="flex flex-wrap items-center gap-2">
+                      <SearchInput
                         value={ingredientSearch}
-                        onChange={(e) => setIngredientSearch(e.target.value)}
-                        className="w-full min-h-[42px] pl-9 pr-9 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                        onChange={setIngredientSearch}
+                        placeholder="Filter by ingredient name or category..."
+                        ariaLabel="Search ingredients"
+                        className="flex-1 min-w-[160px]"
                       />
-                      {ingredientSearch && (
-                        <button
-                          type="button"
-                          onClick={() => setIngredientSearch('')}
-                          aria-label="Clear ingredient search"
-                          className="absolute right-2 top-1/2 -translate-y-1/2 min-h-[28px] min-w-[28px] rounded-lg flex items-center justify-center text-[#6B8779] hover:text-[#132A20] hover:bg-[#F6FAF7] cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                      <SortSelect
+                        value={ingredientSort}
+                        onChange={setIngredientSort}
+                        options={LOG_ING_SORT_OPTIONS}
+                        label="ingredients"
+                      />
                     </div>
                   </div>
                   <div>
@@ -1365,14 +1462,19 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                       </div>
                     ) : (
                       <div className="space-y-2.5">
-                        <div className="relative">
-                          <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="text"
-                            placeholder="Filter favorite ingredients..."
+                        <div className="flex flex-wrap items-center gap-2">
+                          <SearchInput
                             value={favSearch}
-                            onChange={(e) => setFavSearch(e.target.value)}
-                            className="w-full min-h-[40px] pl-9 pr-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
+                            onChange={setFavSearch}
+                            placeholder="Filter favorite ingredients..."
+                            ariaLabel="Filter favorite ingredients"
+                            className="flex-1 min-w-[160px]"
+                          />
+                          <SortSelect
+                            value={favSort}
+                            onChange={setFavSort}
+                            options={LOG_ING_SORT_OPTIONS.filter((o) => o.value !== 'fav_name')}
+                            label="favorite ingredients"
                           />
                         </div>
 
@@ -1580,21 +1682,33 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
               </button>
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  placeholder="Search name, category, author, or barcode..."
-                  value={ingManagerSearch}
-                  onChange={(e) => setIngManagerSearch(e.target.value)}
-                  className="w-full min-h-[42px] pl-9 pr-3 rounded-xl border border-[#D4E2D7] bg-white text-sm"
-                />
-              </div>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 flex-wrap">
+              <SearchInput
+                value={ingManagerSearch}
+                onChange={(v) => {
+                  setIngManagerSearch(v);
+                  setIngManagerPage(1);
+                }}
+                placeholder="Search name, category, author, or barcode..."
+                ariaLabel="Search shared ingredients manager"
+                className="flex-1 min-w-[180px]"
+              />
+              <SortSelect
+                value={ingManagerSort}
+                onChange={(v) => {
+                  setIngManagerSort(v);
+                  setIngManagerPage(1);
+                }}
+                options={LOG_ING_SORT_OPTIONS}
+                label="shared ingredients"
+              />
               <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] shrink-0">
                 <button
                   type="button"
-                  onClick={() => setIngManagerTab('favorites')}
+                  onClick={() => {
+                    setIngManagerTab('favorites');
+                    setIngManagerPage(1);
+                  }}
                   className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer ${
                     ingManagerTab === 'favorites'
                       ? 'bg-white text-[#854D0E] shadow-xs'
@@ -1606,7 +1720,10 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setIngManagerTab('all')}
+                  onClick={() => {
+                    setIngManagerTab('all');
+                    setIngManagerPage(1);
+                  }}
                   className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
                     ingManagerTab === 'all'
                       ? 'bg-white text-[#132A20] shadow-xs'
@@ -1624,7 +1741,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
               </p>
             )}
 
-            {managerIngredients.length === 0 ? (
+            {paginatedManagerIngredients.items.length === 0 ? (
               <p className="text-sm text-[#527062] text-center py-6">
                 {ingManagerTab === 'favorites'
                   ? 'No favorite ingredients yet. Switch to All and tap the star on any ingredient, or scan a barcode/label above.'
@@ -1632,7 +1749,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
               </p>
             ) : (
               <div className="divide-y divide-[#EDF5EF] max-h-[50vh] overflow-y-auto pr-1">
-                {managerIngredients.map((item) => {
+                {paginatedManagerIngredients.items.map((item) => {
                   const srv = getIngredientServingMacros(item, 1);
                   const srvLabel = formatIngredientServing(item);
                   return (
@@ -1738,6 +1855,18 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                 })}
               </div>
             )}
+
+            <PaginationControls
+              totalItems={managerIngredients.length}
+              page={paginatedManagerIngredients.safePage}
+              pageSize={ingManagerPageSize}
+              onPageChange={setIngManagerPage}
+              onPageSizeChange={(size) => {
+                setIngManagerPageSize(size);
+                setIngManagerPage(1);
+              }}
+              label="ingredients"
+            />
           </div>
         </div>
       )}

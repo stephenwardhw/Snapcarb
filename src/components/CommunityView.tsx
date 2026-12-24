@@ -6,13 +6,20 @@ import {
   Edit3,
   Plus,
   ScanBarcode,
-  Search,
   Sparkles,
   Star,
   Trash2,
   UtensilsCrossed,
 } from 'lucide-react';
 import { IngredientFormModal } from './IngredientFormModal.tsx';
+import {
+  PaginationControls,
+  SearchInput,
+  SortSelect,
+  paginateList,
+  type PageSizeOption,
+  type SortOption,
+} from './ListControls.tsx';
 import type {
   Ingredient,
   IngredientLookupResult,
@@ -25,6 +32,29 @@ import {
   getIngredientServingMacros,
   roundMacro,
 } from '../lib/macros.ts';
+
+const SHARED_MEAL_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'featured', label: 'Featured First' },
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'net_asc', label: 'Net Carbs (Low–High)' },
+  { value: 'net_desc', label: 'Net Carbs (High–Low)' },
+  { value: 'cal_asc', label: 'Calories (Low–High)' },
+  { value: 'cal_desc', label: 'Calories (High–Low)' },
+  { value: 'author_asc', label: 'Author (A–Z)' },
+];
+
+const SHARED_ING_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'fav_name', label: 'Favorites First' },
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'net_asc', label: 'Net Carbs (Low–High)' },
+  { value: 'net_desc', label: 'Net Carbs (High–Low)' },
+  { value: 'cal_asc', label: 'Calories (Low–High)' },
+  { value: 'cal_desc', label: 'Calories (High–Low)' },
+  { value: 'protein_desc', label: 'Protein (High–Low)' },
+  { value: 'category_asc', label: 'Category (A–Z)' },
+];
 
 interface CommunityViewProps {
   sharedMeals: Meal[];
@@ -67,6 +97,13 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   const [filter, setFilter] = useState<string>('All');
   const [ingFilter, setIngFilter] = useState<'all' | 'favorites'>('all');
   const [search, setSearch] = useState('');
+  const [mealSort, setMealSort] = useState('featured');
+  const [mealPageSize, setMealPageSize] = useState<PageSizeOption>('25');
+  const [mealPage, setMealPage] = useState(1);
+  const [ingSort, setIngSort] = useState('fav_name');
+  const [ingPageSize, setIngPageSize] = useState<PageSizeOption>('25');
+  const [ingPage, setIngPage] = useState(1);
+
   const [shareCodeInput, setShareCodeInput] = useState('');
   const [lookupResult, setLookupResult] = useState<Meal | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
@@ -88,20 +125,50 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
 
   const visibleMeals = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sharedMeals.filter((m) => {
+    const list = sharedMeals.filter((m) => {
       if (filter !== 'All' && m.category !== filter) return false;
       if (!q) return true;
       return (
         m.name.toLowerCase().includes(q) ||
+        m.description.toLowerCase().includes(q) ||
         m.authorName.toLowerCase().includes(q) ||
         m.shareCode.toLowerCase().includes(q)
       );
     });
-  }, [sharedMeals, filter, search]);
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      const aSrv = Math.max(0.5, a.servings);
+      const bSrv = Math.max(0.5, b.servings);
+      switch (mealSort) {
+        case 'name_asc':
+          return a.name.localeCompare(b.name);
+        case 'name_desc':
+          return b.name.localeCompare(a.name);
+        case 'net_asc':
+          return a.totalNetCarbs / aSrv - b.totalNetCarbs / bSrv;
+        case 'net_desc':
+          return b.totalNetCarbs / bSrv - a.totalNetCarbs / aSrv;
+        case 'cal_asc':
+          return a.totalCalories / aSrv - b.totalCalories / bSrv;
+        case 'cal_desc':
+          return b.totalCalories / bSrv - a.totalCalories / aSrv;
+        case 'author_asc':
+          return a.authorName.localeCompare(b.authorName) || a.name.localeCompare(b.name);
+        default:
+          return Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured)) || a.name.localeCompare(b.name);
+      }
+    });
+    return sorted;
+  }, [sharedMeals, filter, search, mealSort]);
+
+  const paginatedMeals = useMemo(
+    () => paginateList(visibleMeals, mealPage, mealPageSize),
+    [visibleMeals, mealPage, mealPageSize]
+  );
 
   const visibleIngredients = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sharedIngredients.filter((item) => {
+    const list = sharedIngredients.filter((item) => {
       if (ingFilter === 'favorites' && !item.isFavorite) return false;
       if (!q) return true;
       return (
@@ -111,7 +178,38 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
         (item.barcode ?? '').includes(q)
       );
     });
-  }, [sharedIngredients, ingFilter, search]);
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      const aSrv = getIngredientServingMacros(a, 1);
+      const bSrv = getIngredientServingMacros(b, 1);
+      switch (ingSort) {
+        case 'name_asc':
+          return a.name.localeCompare(b.name);
+        case 'name_desc':
+          return b.name.localeCompare(a.name);
+        case 'net_asc':
+          return aSrv.netCarbs - bSrv.netCarbs || a.name.localeCompare(b.name);
+        case 'net_desc':
+          return bSrv.netCarbs - aSrv.netCarbs || a.name.localeCompare(b.name);
+        case 'cal_asc':
+          return aSrv.calories - bSrv.calories || a.name.localeCompare(b.name);
+        case 'cal_desc':
+          return bSrv.calories - aSrv.calories || a.name.localeCompare(b.name);
+        case 'protein_desc':
+          return bSrv.protein - aSrv.protein || a.name.localeCompare(b.name);
+        case 'category_asc':
+          return a.category.localeCompare(b.category) || a.name.localeCompare(b.name);
+        default:
+          return Number(Boolean(b.isFavorite)) - Number(Boolean(a.isFavorite)) || a.name.localeCompare(b.name);
+      }
+    });
+    return sorted;
+  }, [sharedIngredients, ingFilter, search, ingSort]);
+
+  const paginatedIngredients = useMemo(
+    () => paginateList(visibleIngredients, ingPage, ingPageSize),
+    [visibleIngredients, ingPage, ingPageSize]
+  );
 
   const handleLookup = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -215,63 +313,95 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
         </form>
 
         <div className="lg:col-span-7 bg-white rounded-2xl border border-[#E2EBE4] p-3 flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[180px]">
-            <Search className="w-4 h-4 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={
-                communityTab === 'meals'
-                  ? 'Search shared meals, author, or code...'
-                  : 'Search shared ingredients, category, author, or barcode...'
-              }
-              className="w-full min-h-[42px] pl-9 pr-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D7] text-sm"
-            />
-          </div>
+          <SearchInput
+            value={search}
+            onChange={(v) => {
+              setSearch(v);
+              setMealPage(1);
+              setIngPage(1);
+            }}
+            placeholder={
+              communityTab === 'meals'
+                ? 'Search shared meals, author, or code...'
+                : 'Search shared ingredients, category, author, or barcode...'
+            }
+            ariaLabel={communityTab === 'meals' ? 'Search shared meals' : 'Search shared ingredients'}
+            className="flex-1 min-w-[180px]"
+          />
           {communityTab === 'meals' ? (
-            <div className="flex items-center gap-1 overflow-x-auto">
-              {FILTERS.map((cat) => (
+            <>
+              <SortSelect
+                value={mealSort}
+                onChange={(v) => {
+                  setMealSort(v);
+                  setMealPage(1);
+                }}
+                options={SHARED_MEAL_SORT_OPTIONS}
+                label="shared meals"
+              />
+              <div className="flex items-center gap-1 overflow-x-auto w-full pt-1">
+                {FILTERS.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      setFilter(cat);
+                      setMealPage(1);
+                    }}
+                    className={`min-h-[36px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                      filter === cat
+                        ? 'bg-[#15803D] text-white'
+                        : 'bg-[#F6FAF7] text-[#476355] hover:bg-[#E5EFE8]'
+                    }`}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+            </>
+          ) : (
+            <>
+              <SortSelect
+                value={ingSort}
+                onChange={(v) => {
+                  setIngSort(v);
+                  setIngPage(1);
+                }}
+                options={SHARED_ING_SORT_OPTIONS}
+                label="shared ingredients"
+              />
+              <div className="flex items-center gap-1.5">
                 <button
-                  key={cat}
                   type="button"
-                  onClick={() => setFilter(cat)}
-                  className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                    filter === cat
+                  onClick={() => {
+                    setIngFilter('all');
+                    setIngPage(1);
+                  }}
+                  className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                    ingFilter === 'all'
                       ? 'bg-[#15803D] text-white'
-                      : 'bg-[#F6FAF7] text-[#476355] hover:bg-[#E5EFE8]'
+                      : 'bg-[#F6FAF7] text-[#476355]'
                   }`}
                 >
-                  {cat}
+                  All ({sharedIngredients.length})
                 </button>
-              ))}
-            </div>
-          ) : (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setIngFilter('all')}
-                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
-                  ingFilter === 'all'
-                    ? 'bg-[#15803D] text-white'
-                    : 'bg-[#F6FAF7] text-[#476355]'
-                }`}
-              >
-                All ({sharedIngredients.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setIngFilter('favorites')}
-                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
-                  ingFilter === 'favorites'
-                    ? 'bg-[#FEF9C3] text-[#854D0E] border border-[#FDE047]'
-                    : 'bg-[#F6FAF7] text-[#476355]'
-                }`}
-              >
-                <Star className="w-3.5 h-3.5" />
-                <span>Favorites ({favoritesCount})</span>
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIngFilter('favorites');
+                    setIngPage(1);
+                  }}
+                  className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
+                    ingFilter === 'favorites'
+                      ? 'bg-[#FEF9C3] text-[#854D0E] border border-[#FDE047]'
+                      : 'bg-[#F6FAF7] text-[#476355]'
+                  }`}
+                >
+                  <Star className="w-3.5 h-3.5" />
+                  <span>Favorites ({favoritesCount})</span>
+                </button>
+              </div>
+            </>
           )}
         </div>
       </div>
@@ -333,8 +463,9 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-            {visibleMeals.map((meal) => {
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+              {paginatedMeals.items.map((meal) => {
               const netPerServing = roundMacro(meal.totalNetCarbs / Math.max(0.5, meal.servings));
               const calPerServing = Math.round(meal.totalCalories / Math.max(0.5, meal.servings));
               const hasImg = Boolean(meal.imagePath && !failedImages[meal.id]);
@@ -418,6 +549,20 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                 </article>
               );
             })}
+            </div>
+            <div className="bg-white rounded-2xl border border-[#E2EBE4] px-5 pb-4 pt-1">
+              <PaginationControls
+                totalItems={visibleMeals.length}
+                page={paginatedMeals.safePage}
+                pageSize={mealPageSize}
+                onPageChange={setMealPage}
+                onPageSizeChange={(size) => {
+                  setMealPageSize(size);
+                  setMealPage(1);
+                }}
+                label="shared meals"
+              />
+            </div>
           </div>
         )
       ) : (
@@ -490,8 +635,9 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {visibleIngredients.map((item) => {
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {paginatedIngredients.items.map((item) => {
                 const srv = getIngredientServingMacros(item, 1);
                 const srvLabel = formatIngredientServing(item);
                 return (
@@ -606,6 +752,20 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                   </article>
                 );
               })}
+              </div>
+              <div className="bg-white rounded-2xl border border-[#E2EBE4] px-5 pb-4 pt-1">
+                <PaginationControls
+                  totalItems={visibleIngredients.length}
+                  page={paginatedIngredients.safePage}
+                  pageSize={ingPageSize}
+                  onPageChange={setIngPage}
+                  onPageSizeChange={(size) => {
+                    setIngPageSize(size);
+                    setIngPage(1);
+                  }}
+                  label="shared ingredients"
+                />
+              </div>
             </div>
           )}
         </div>
