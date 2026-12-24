@@ -54,12 +54,19 @@ interface IngredientFormModalProps {
   showFavoriteToggle?: boolean;
   initialMode?: 'barcode' | 'label' | null;
   onSave: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
-  onLookupIngredient: (query: string) => Promise<IngredientLookupResult>;
-  onLookupBarcode: (code: string) => Promise<IngredientLookupResult>;
+  onLookupIngredient: (query: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
+  onLookupBarcode: (code: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
   onParseNutritionLabel: (
     imageBase64: string,
-    mimeType: string
+    mimeType: string,
+    signal?: AbortSignal
   ) => Promise<NutritionLabelResult>;
+}
+
+function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const name = (error as { name?: string }).name;
+  return name === 'AbortError' || name === 'CanceledError';
 }
 
 const MAX_LABEL_DIMENSION = 1400;
@@ -164,14 +171,36 @@ export function IngredientFormModal({
   const [barcodeOpen, setBarcodeOpen] = useState(false);
   const [barcodeBusy, setBarcodeBusy] = useState(false);
   const [labelBusy, setLabelBusy] = useState(false);
+  const [activeLookupLabel, setActiveLookupLabel] = useState<string | null>(null);
   const [infoNote, setInfoNote] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const labelInputRef = useRef<HTMLInputElement | null>(null);
+  const activeLookupAbortRef = useRef<AbortController | null>(null);
+
+  const cancelActiveLookup = (showNote = true) => {
+    const controller = activeLookupAbortRef.current;
+    if (!controller) return;
+    activeLookupAbortRef.current = null;
+    controller.abort();
+    setLookupBusy(false);
+    setBarcodeBusy(false);
+    setLabelBusy(false);
+    setActiveLookupLabel(null);
+    if (labelInputRef.current) labelInputRef.current.value = '';
+    if (showNote) {
+      setError(null);
+      setInfoNote('Lookup cancelled.');
+    }
+  };
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      cancelActiveLookup(false);
+      return;
+    }
+    cancelActiveLookup(false);
     setError(null);
     setInfoNote(null);
     setLookupQuery('');
@@ -241,6 +270,15 @@ export function IngredientFormModal({
       }
     }
   }, [open, editingIngredient, defaultFavorite, defaultGlobal, canMarkGlobal, initialMode]);
+
+  useEffect(() => {
+    return () => {
+      if (activeLookupAbortRef.current) {
+        activeLookupAbortRef.current.abort();
+        activeLookupAbortRef.current = null;
+      }
+    };
+  }, []);
 
   if (!open) return null;
 
@@ -312,12 +350,18 @@ export function IngredientFormModal({
   };
 
   const handleLookupByName = async () => {
-    if (lookupQuery.trim().length < 2) return;
+    const query = lookupQuery.trim();
+    if (query.length < 2) return;
+    cancelActiveLookup(false);
+    const controller = new AbortController();
+    activeLookupAbortRef.current = controller;
     setLookupBusy(true);
+    setActiveLookupLabel(`Looking up nutrition for "${query}"...`);
     setError(null);
     setInfoNote(null);
     try {
-      const res = await onLookupIngredient(lookupQuery.trim());
+      const res = await onLookupIngredient(query, controller.signal);
+      if (activeLookupAbortRef.current !== controller || controller.signal.aborted) return;
       setName(res.matchedName);
       setCategory(CATEGORIES.includes(res.category) ? res.category : 'Packaged / Quick');
       setDefaultUnit(res.defaultUnit || 'g');
@@ -331,19 +375,31 @@ export function IngredientFormModal({
       setFiber(String(roundMacro(res.fiberPer100g)));
       setInfoNote(`Loaded per-100g nutrition via ${res.source}. Review before saving.`);
     } catch (err) {
+      if (activeLookupAbortRef.current !== controller || controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Lookup failed.');
     } finally {
-      setLookupBusy(false);
+      if (activeLookupAbortRef.current === controller) {
+        activeLookupAbortRef.current = null;
+        setLookupBusy(false);
+        setActiveLookupLabel(null);
+      }
     }
   };
 
   const handleBarcodeDetected = async (code: string) => {
     setBarcodeOpen(false);
+    cancelActiveLookup(false);
+    const controller = new AbortController();
+    activeLookupAbortRef.current = controller;
     setBarcodeBusy(true);
+    setActiveLookupLabel(`Looking up barcode ${code}...`);
     setError(null);
     setInfoNote(null);
     try {
-      const res = await onLookupBarcode(code);
+      const res = await onLookupBarcode(code, controller.signal);
+      if (activeLookupAbortRef.current !== controller || controller.signal.aborted) return;
       setName(res.matchedName);
       setCategory(CATEGORIES.includes(res.category) ? res.category : 'Packaged / Quick');
       setBarcode(res.barcode || code);
@@ -375,20 +431,33 @@ export function IngredientFormModal({
       }
       setInfoNote(`Scanned barcode ${code} via ${res.source}. Verify serving size & macros.`);
     } catch (err) {
+      if (activeLookupAbortRef.current !== controller || controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Barcode not found.');
     } finally {
-      setBarcodeBusy(false);
+      if (activeLookupAbortRef.current === controller) {
+        activeLookupAbortRef.current = null;
+        setBarcodeBusy(false);
+        setActiveLookupLabel(null);
+      }
     }
   };
 
   const handleLabelFileSelected = async (file: File | undefined) => {
     if (!file) return;
+    cancelActiveLookup(false);
+    const controller = new AbortController();
+    activeLookupAbortRef.current = controller;
     setLabelBusy(true);
+    setActiveLookupLabel('Reading nutrition facts label photo...');
     setError(null);
     setInfoNote(null);
     try {
       const { base64, mimeType } = await prepareImageForUpload(file);
-      const parsed = await onParseNutritionLabel(base64, mimeType);
+      if (activeLookupAbortRef.current !== controller || controller.signal.aborted) return;
+      const parsed = await onParseNutritionLabel(base64, mimeType, controller.signal);
+      if (activeLookupAbortRef.current !== controller || controller.signal.aborted) return;
       if (parsed.name) setName(parsed.name);
       const sLabel = parsed.servingSize || '1 serving';
       const parsedGrams = parseServingGrams(sLabel) ?? 100;
@@ -405,10 +474,17 @@ export function IngredientFormModal({
         `Read label via ${parsed.source}. Confirm the gram weight per serving for accurate meal scaling.`
       );
     } catch (err) {
+      if (activeLookupAbortRef.current !== controller || controller.signal.aborted || isAbortError(err)) {
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Could not read nutrition label photo.');
     } finally {
-      setLabelBusy(false);
-      if (labelInputRef.current) labelInputRef.current.value = '';
+      if (activeLookupAbortRef.current === controller) {
+        activeLookupAbortRef.current = null;
+        setLabelBusy(false);
+        setActiveLookupLabel(null);
+        if (labelInputRef.current) labelInputRef.current.value = '';
+      }
     }
   };
 
@@ -557,13 +633,14 @@ export function IngredientFormModal({
                       handleLookupByName();
                     }
                   }}
+                  disabled={lookupBusy || barcodeBusy || labelBusy}
                   placeholder="Or look up nutrition by food name..."
-                  className="flex-1 min-h-[40px] px-3 rounded-xl bg-white border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                  className="flex-1 min-h-[40px] px-3 rounded-xl bg-white border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D] disabled:opacity-60"
                 />
                 <button
                   type="button"
                   onClick={handleLookupByName}
-                  disabled={lookupBusy || lookupQuery.trim().length < 2}
+                  disabled={lookupBusy || barcodeBusy || labelBusy || lookupQuery.trim().length < 2}
                   className="min-h-[40px] px-3.5 rounded-xl bg-[#132A20] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {lookupBusy ? (
@@ -571,9 +648,28 @@ export function IngredientFormModal({
                   ) : (
                     <Sparkles className="w-3.5 h-3.5" />
                   )}
-                  <span>Look Up</span>
+                  <span>{lookupBusy ? 'Looking Up' : 'Look Up'}</span>
                 </button>
               </div>
+
+              {(lookupBusy || barcodeBusy || labelBusy) && (
+                <div className="rounded-xl bg-white border border-[#D4E2D8] px-3 py-2 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0 text-xs font-medium text-[#132A20]">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#15803D] shrink-0" />
+                    <span className="truncate">
+                      {activeLookupLabel || 'Looking up ingredient...'}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => cancelActiveLookup(true)}
+                    className="shrink-0 min-h-[28px] px-2.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[11px] font-semibold text-[#B91C1C] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                    <span>Cancel</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {infoNote && (

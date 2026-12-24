@@ -556,11 +556,13 @@ export default function App() {
   };
 
   const handleLookupIngredient = async (
-    query: string
+    query: string,
+    signal?: AbortSignal
   ): Promise<IngredientLookupResult> => {
     const res = await authFetch('/api/ingredients/lookup', {
       method: 'POST',
       body: JSON.stringify({ query }),
+      signal,
     });
     const body = await res.json();
     if (!res.ok) {
@@ -570,9 +572,12 @@ export default function App() {
   };
 
   const handleLookupBarcode = async (
-    code: string
+    code: string,
+    signal?: AbortSignal
   ): Promise<IngredientLookupResult> => {
-    const res = await authFetch(`/api/ingredients/barcode/${encodeURIComponent(code)}`);
+    const res = await authFetch(`/api/ingredients/barcode/${encodeURIComponent(code)}`, {
+      signal,
+    });
     const body = await res.json();
     if (!res.ok) {
       throw new Error(body.error || 'Could not look up that barcode.');
@@ -597,11 +602,13 @@ export default function App() {
 
   const handleParseNutritionLabel = async (
     imageBase64: string,
-    mimeType: string
+    mimeType: string,
+    signal?: AbortSignal
   ): Promise<NutritionLabelResult> => {
     const res = await authFetch('/api/ingredients/parse-label', {
       method: 'POST',
       body: JSON.stringify({ imageBase64, mimeType }),
+      signal,
     });
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || 'Could not read nutrition facts label.');

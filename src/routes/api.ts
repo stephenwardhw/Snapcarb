@@ -36,6 +36,7 @@ import {
 } from '../lib/networkGuard.ts';
 import { logPm2, recordAuditEvent } from '../lib/logger.ts';
 import {
+  isAbortError,
   lookupIngredientByBarcode,
   lookupIngredientMacros,
   parseNutritionLabelImage,
@@ -458,7 +459,24 @@ apiRouter.get('/ingredients', async (req: AuthRequest, res) => {
   }
 });
 
+function createRequestAbortController(res: import('express').Response) {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) {
+      controller.abort();
+    }
+  };
+  res.on('close', onClose);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      res.off('close', onClose);
+    },
+  };
+}
+
 apiRouter.post('/ingredients/lookup', async (req: AuthRequest, res) => {
+  const reqAbort = createRequestAbortController(res);
   try {
     const dbUser = req.dbUser!;
     const query = String(req.body?.query ?? '').trim().slice(0, 100);
@@ -467,23 +485,31 @@ apiRouter.post('/ingredients/lookup', async (req: AuthRequest, res) => {
       return;
     }
 
-    const result = await lookupIngredientMacros(query);
+    const result = await lookupIngredientMacros(query, reqAbort.signal);
+    if (reqAbort.signal.aborted || res.writableEnded || res.destroyed) return;
     logPm2('INFO', 'MEAL', `Ingredient macro lookup by ${dbUser.email}: "${query}"`, {
       source: result.source,
       matchedName: result.matchedName,
     });
     res.json({ result });
   } catch (error) {
+    if (reqAbort.signal.aborted || isAbortError(error) || res.writableEnded || res.destroyed) {
+      logPm2('INFO', 'MEAL', 'Ingredient lookup cancelled by client');
+      return;
+    }
     const msg =
       error instanceof Error
         ? error.message
         : 'Unable to look up ingredient nutrition data.';
     logPm2('WARN', 'MEAL', `Ingredient lookup failed: ${msg}`);
     res.status(502).json({ error: msg });
+  } finally {
+    reqAbort.cleanup();
   }
 });
 
 apiRouter.get('/ingredients/barcode/:code', async (req: AuthRequest, res) => {
+  const reqAbort = createRequestAbortController(res);
   try {
     const dbUser = req.dbUser!;
     const code = String(req.params.code ?? '').trim();
@@ -492,24 +518,32 @@ apiRouter.get('/ingredients/barcode/:code', async (req: AuthRequest, res) => {
       return;
     }
 
-    const result = await lookupIngredientByBarcode(code);
+    const result = await lookupIngredientByBarcode(code, reqAbort.signal);
+    if (reqAbort.signal.aborted || res.writableEnded || res.destroyed) return;
     logPm2('INFO', 'MEAL', `Barcode lookup by ${dbUser.email}: ${code}`, {
       matchedName: result.matchedName,
     });
     res.json({ result });
   } catch (error) {
+    if (reqAbort.signal.aborted || isAbortError(error) || res.writableEnded || res.destroyed) {
+      logPm2('INFO', 'MEAL', 'Barcode lookup cancelled by client');
+      return;
+    }
     const msg =
       error instanceof Error
         ? error.message
         : 'Unable to look up that barcode right now.';
     logPm2('WARN', 'MEAL', `Barcode lookup failed: ${msg}`);
     res.status(404).json({ error: msg });
+  } finally {
+    reqAbort.cleanup();
   }
 });
 
 const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
 async function handleParseNutritionLabel(req: AuthRequest, res: import('express').Response) {
+  const reqAbort = createRequestAbortController(res);
   try {
     const dbUser = req.dbUser!;
     const rawBase64 = String(req.body?.imageBase64 ?? '').trim();
@@ -538,16 +572,23 @@ async function handleParseNutritionLabel(req: AuthRequest, res: import('express'
       return;
     }
 
-    const result = await parseNutritionLabelImage(cleanBase64, mimeType);
+    const result = await parseNutritionLabelImage(cleanBase64, mimeType, reqAbort.signal);
+    if (reqAbort.signal.aborted || res.writableEnded || res.destroyed) return;
     logPm2('INFO', 'LOG', `Nutrition label scanned by ${dbUser.email}: "${result.name}"`);
     res.json({ result });
   } catch (error) {
+    if (reqAbort.signal.aborted || isAbortError(error) || res.writableEnded || res.destroyed) {
+      logPm2('INFO', 'LOG', 'Nutrition label scan cancelled by client');
+      return;
+    }
     const msg =
       error instanceof Error
         ? error.message
         : 'Unable to read nutrition facts from that photo.';
     logPm2('WARN', 'LOG', `Nutrition label scan failed: ${msg}`);
     res.status(502).json({ error: msg });
+  } finally {
+    reqAbort.cleanup();
   }
 }
 

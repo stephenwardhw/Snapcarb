@@ -62,11 +62,12 @@ interface AdminViewProps {
   currentUserId: number;
   onRefreshGlobalData: () => Promise<void>;
   onSaveIngredient: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
-  onLookupIngredient: (query: string) => Promise<IngredientLookupResult>;
-  onLookupBarcode: (code: string) => Promise<IngredientLookupResult>;
+  onLookupIngredient: (query: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
+  onLookupBarcode: (code: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
   onParseNutritionLabel: (
     imageBase64: string,
-    mimeType: string
+    mimeType: string,
+    signal?: AbortSignal
   ) => Promise<NutritionLabelResult>;
 }
 

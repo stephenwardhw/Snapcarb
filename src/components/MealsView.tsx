@@ -43,11 +43,12 @@ interface MealsViewProps {
   onSaveIngredient: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
   onDeleteIngredient: (id: number) => Promise<void>;
   onToggleFavoriteIngredient: (id: number, isFavorite: boolean) => Promise<void>;
-  onLookupIngredient: (query: string) => Promise<IngredientLookupResult>;
-  onLookupBarcode: (code: string) => Promise<IngredientLookupResult>;
+  onLookupIngredient: (query: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
+  onLookupBarcode: (code: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
   onParseNutritionLabel: (
     imageBase64: string,
-    mimeType: string
+    mimeType: string,
+    signal?: AbortSignal
   ) => Promise<NutritionLabelResult>;
   userRole?: string;
 }

@@ -84,7 +84,49 @@ function normalizeResult(
   };
 }
 
-async function lookupWithGemini(query: string): Promise<IngredientLookupResult> {
+export function isAbortError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const name = (error as { name?: string }).name;
+  return name === 'AbortError' || name === 'CanceledError';
+}
+
+function createLinkedSignal(
+  timeoutMs: number,
+  externalSignal?: AbortSignal
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Request timed out', 'TimeoutError'));
+  }, timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timer);
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    },
+  };
+}
+
+async function lookupWithGemini(
+  query: string,
+  externalSignal?: AbortSignal
+): Promise<IngredientLookupResult> {
   const apiKey = process.env['GEMINI_API_KEY']?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     throw new Error('GEMINI_API_KEY_UNSET');
@@ -104,6 +146,7 @@ async function lookupWithGemini(query: string): Promise<IngredientLookupResult> 
     contents: `Provide standard USDA-aligned nutrition values per 100 grams for the food ingredient: "${query}".
 Return accurate values for calories, protein (g), fat (g), total carbohydrates (g), and dietary fiber (g) per 100g, plus the best-matching category and default household unit.`,
     config: {
+      ...(externalSignal ? { abortSignal: externalSignal } : {}),
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       systemInstruction:
         'You are a precise nutrition database assistant. Return standard per-100g macronutrient data for whole foods, pantry items, and packaged ingredients. Fiber must never exceed total carbohydrates.',
@@ -214,7 +257,8 @@ function getOpenFoodFactsConfig(): OpenFoodFactsConfig {
 }
 
 async function getOpenFoodFactsSessionCookie(
-  cfg: OpenFoodFactsConfig
+  cfg: OpenFoodFactsConfig,
+  externalSignal?: AbortSignal
 ): Promise<string | null> {
   if (!cfg.userId || !cfg.password) return null;
   let hostname = '';
@@ -232,6 +276,7 @@ async function getOpenFoodFactsSessionCookie(
     return cachedOffSession.cookie;
   }
 
+  const linked = createLinkedSignal(6000, externalSignal);
   try {
     const body = new URLSearchParams({
       user_id: cfg.userId,
@@ -245,7 +290,7 @@ async function getOpenFoodFactsSessionCookie(
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: body.toString(),
-      signal: AbortSignal.timeout(6000),
+      signal: linked.signal,
     });
 
     const rawCookies =
@@ -265,13 +310,21 @@ async function getOpenFoodFactsSessionCookie(
       };
       return sessionCookie;
     }
-  } catch {
+  } catch (err) {
+    if (externalSignal?.aborted) {
+      throw err;
+    }
     // Non-fatal: fall back to Basic Auth / User-Agent headers
+  } finally {
+    linked.cleanup();
   }
   return null;
 }
 
-async function buildOpenFoodFactsRequest(pathAndQuery: string): Promise<{
+async function buildOpenFoodFactsRequest(
+  pathAndQuery: string,
+  externalSignal?: AbortSignal
+): Promise<{
   url: string;
   headers: Record<string, string>;
 }> {
@@ -286,7 +339,7 @@ async function buildOpenFoodFactsRequest(pathAndQuery: string): Promise<{
   } else if (cfg.userId && cfg.password) {
     const encoded = Buffer.from(`${cfg.userId}:${cfg.password}`).toString('base64');
     headers['Authorization'] = `Basic ${encoded}`;
-    const sessionCookie = await getOpenFoodFactsSessionCookie(cfg);
+    const sessionCookie = await getOpenFoodFactsSessionCookie(cfg, externalSignal);
     if (sessionCookie) {
       headers['Cookie'] = sessionCookie;
     }
@@ -298,14 +351,24 @@ async function buildOpenFoodFactsRequest(pathAndQuery: string): Promise<{
   };
 }
 
-async function lookupWithOpenFoodFacts(query: string): Promise<IngredientLookupResult> {
+async function lookupWithOpenFoodFacts(
+  query: string,
+  externalSignal?: AbortSignal
+): Promise<IngredientLookupResult> {
   const { url, headers } = await buildOpenFoodFactsRequest(
-    `/cgi/search.pl?search_terms=${encodeURIComponent(query)}&search_simple=1&action=process&json=1&page_size=5`
+    `/cgi/search.pl?search_terms=${encodeURIComponent(query)}&search_simple=1&action=process&json=1&page_size=5`,
+    externalSignal
   );
-  const res = await fetch(url, {
-    headers,
-    signal: AbortSignal.timeout(10000),
-  });
+  const linked = createLinkedSignal(10000, externalSignal);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers,
+      signal: linked.signal,
+    });
+  } finally {
+    linked.cleanup();
+  }
 
   if (!res.ok) {
     throw new Error(`Nutrition database returned HTTP ${res.status}.`);
@@ -356,13 +419,14 @@ async function lookupWithOpenFoodFacts(query: string): Promise<IngredientLookupR
 }
 
 export async function lookupIngredientMacros(
-  query: string
+  query: string,
+  externalSignal?: AbortSignal
 ): Promise<IngredientLookupResult> {
   const apiKey = process.env['GEMINI_API_KEY']?.trim();
   if (apiKey && apiKey !== 'MY_GEMINI_API_KEY') {
-    return lookupWithGemini(query);
+    return lookupWithGemini(query, externalSignal);
   }
-  return lookupWithOpenFoodFacts(query);
+  return lookupWithOpenFoodFacts(query, externalSignal);
 }
 
 export interface NutritionLabelResult {
@@ -379,7 +443,8 @@ export interface NutritionLabelResult {
 
 export async function parseNutritionLabelImage(
   base64Data: string,
-  mimeType: string
+  mimeType: string,
+  externalSignal?: AbortSignal
 ): Promise<NutritionLabelResult> {
   const apiKey = process.env['GEMINI_API_KEY']?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
@@ -431,7 +496,7 @@ export async function parseNutritionLabelImage(
         required: ['name', 'servingSize', 'calories', 'protein', 'fat', 'totalCarbs', 'fiber'],
       },
     },
-  });
+  }, externalSignal ? { signal: externalSignal } : undefined);
 
   const jsonText = (interaction.output_text ?? '').trim();
   if (!jsonText) {
@@ -496,7 +561,8 @@ function parseNutrimentNumber(v: unknown): number | null {
 }
 
 export async function lookupIngredientByBarcode(
-  barcode: string
+  barcode: string,
+  externalSignal?: AbortSignal
 ): Promise<IngredientLookupResult & { barcode: string }> {
   const cleanCode = barcode.trim();
   if (!/^\d{8,14}$/.test(cleanCode)) {
@@ -504,12 +570,19 @@ export async function lookupIngredientByBarcode(
   }
 
   const { url, headers } = await buildOpenFoodFactsRequest(
-    `/api/v2/product/${encodeURIComponent(cleanCode)}.json`
+    `/api/v2/product/${encodeURIComponent(cleanCode)}.json`,
+    externalSignal
   );
-  const res = await fetch(url, {
-    headers,
-    signal: AbortSignal.timeout(10000),
-  });
+  const linked = createLinkedSignal(10000, externalSignal);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      headers,
+      signal: linked.signal,
+    });
+  } finally {
+    linked.cleanup();
+  }
 
   if (!res.ok) {
     throw new Error(`Barcode database returned HTTP ${res.status}.`);
