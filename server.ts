@@ -5,7 +5,13 @@ import dotenv from 'dotenv';
 import { apiRouter } from './src/routes/api.ts';
 import { adminRouter } from './src/routes/admin.ts';
 import { authRouter } from './src/routes/auth.ts';
-import { extractClientIp, isAdminPath, networkRestrictionMiddleware } from './src/lib/networkGuard.ts';
+import {
+  extractClientIp,
+  getProxyDebugMeta,
+  isAdminPath,
+  networkRestrictionMiddleware,
+  parseTrustProxySetting,
+} from './src/lib/networkGuard.ts';
 import { logPm2 } from './src/lib/logger.ts';
 
 const envPath = path.resolve(process.cwd(), '.env');
@@ -58,11 +64,12 @@ function shouldLogRequestUrl(pathname: string): boolean {
 
 async function startServer() {
   const app = express();
-  app.set('trust proxy', 1);
+  const trustProxy = parseTrustProxySetting(process.env['TRUST_PROXY']);
+  app.set('trust proxy', trustProxy);
   app.use('/api/quick-items/parse-label', express.json({ limit: '8mb' }));
   app.use(express.json({ limit: '1mb' }));
 
-  // Log requested URLs (app pages, /admin, and /api/*) to PM2 stdout/stderr
+  // Log requested URLs (app pages, /admin, and /api/*) with proxy headers to PM2 stdout/stderr
   app.use((req, res, next) => {
     if (!shouldLogRequestUrl(req.path)) {
       next();
@@ -70,6 +77,7 @@ async function startServer() {
     }
     const startedAt = Date.now();
     const clientIp = extractClientIp(req);
+    const proxyMeta = getProxyDebugMeta(req);
     const loggedUrl = sanitizeUrlForLog(req.originalUrl || req.url);
     const scope = isAdminPath(req.path) ? 'admin' : req.path.startsWith('/api/') ? 'api' : 'page';
     res.on('finish', () => {
@@ -79,6 +87,7 @@ async function startServer() {
         ip: clientIp,
         scope,
         status: res.statusCode,
+        ...(scope === 'admin' || proxyMeta.xff ? proxyMeta : {}),
       });
     });
     next();
@@ -147,6 +156,7 @@ async function startServer() {
       version: appVersion,
       mode: isProduction ? 'production' : 'development',
       pm2App: process.env['PM2_APP_NAME'] || 'snapcarb',
+      trustProxy,
     });
   });
 }

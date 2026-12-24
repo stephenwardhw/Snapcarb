@@ -18,20 +18,54 @@ export const DEFAULT_LOCAL_VPN_CIDRS = [
   '100.64.0.0/10',
 ];
 
+export function parseTrustProxySetting(
+  raw: string | undefined
+): boolean | number | string {
+  const value = (raw ?? '').trim();
+  if (!value) return 1; // Default: trust 1 reverse-proxy hop (e.g. Apache in front of PM2)
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  if (/^\d+$/.test(value)) return Number(value);
+  return value;
+}
+
+function normalizeIp(raw: string): string {
+  const trimmed = raw.trim();
+  return trimmed.startsWith('::ffff:') ? trimmed.slice(7) : trimmed;
+}
+
+/**
+ * Resolves the real client IP using Express's `trust proxy` evaluation (`req.ip`),
+ * which walks `X-Forwarded-For` from right to left and stops at the trusted hop count.
+ * This prevents clients from spoofing LAN/VPN IPs via a forged leftmost header.
+ */
 export function extractClientIp(req: Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  let raw = '';
-  if (typeof forwarded === 'string' && forwarded.trim().length > 0) {
-    raw = forwarded.split(',')[0].trim();
-  } else if (Array.isArray(forwarded) && forwarded.length > 0) {
-    raw = forwarded[0].trim();
-  } else {
-    raw = req.ip || req.socket?.remoteAddress || '127.0.0.1';
-  }
-  if (raw.startsWith('::ffff:')) {
-    return raw.slice(7);
-  }
-  return raw;
+  const raw = req.ip || req.socket?.remoteAddress || '127.0.0.1';
+  return normalizeIp(raw);
+}
+
+export function getProxyDebugMeta(req: Request): Record<string, string> {
+  const xffRaw = req.headers['x-forwarded-for'];
+  const xff = Array.isArray(xffRaw)
+    ? xffRaw.join(', ')
+    : typeof xffRaw === 'string'
+      ? xffRaw
+      : '';
+  const protoRaw = req.headers['x-forwarded-proto'];
+  const proto = (Array.isArray(protoRaw) ? protoRaw[0] : protoRaw || req.protocol || 'http')
+    .split(',')[0]
+    .trim();
+  const host = String(req.headers['x-forwarded-host'] || req.headers['host'] || '')
+    .split(',')[0]
+    .trim();
+  const socketIp = normalizeIp(req.socket?.remoteAddress || '');
+
+  const meta: Record<string, string> = {};
+  if (xff) meta.xff = xff.slice(0, 160);
+  if (socketIp) meta.socketIp = socketIp.slice(0, 64);
+  if (proto) meta.proto = proto.slice(0, 16);
+  if (host) meta.host = host.slice(0, 120);
+  return meta;
 }
 
 function ipv4ToInt(ip: string): number | null {

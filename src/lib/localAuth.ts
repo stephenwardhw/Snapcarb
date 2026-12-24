@@ -110,8 +110,9 @@ export function verifyCookieCsrf(req: Request): boolean {
   const host = req.get('x-forwarded-host') || req.get('host');
   if (origin && host) {
     try {
-      const originHost = new URL(origin).host;
-      if (originHost === host.split(',')[0].trim()) {
+      const originHost = new URL(origin).host.toLowerCase();
+      const requestHost = host.split(',')[0].trim().toLowerCase();
+      if (originHost === requestHost) {
         return true;
       }
     } catch {
