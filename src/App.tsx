@@ -10,6 +10,7 @@ import {
   Shield,
   Target,
   User,
+  UtensilsCrossed,
 } from 'lucide-react';
 import {
   auth,
@@ -24,6 +25,7 @@ import {
 import { LandingView } from './components/LandingView.tsx';
 import { DailyTrackerView } from './components/DailyTrackerView.tsx';
 import { MealsView } from './components/MealsView.tsx';
+import { FoodsCatalogView } from './components/FoodsCatalogView.tsx';
 import { CommunityView } from './components/CommunityView.tsx';
 import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { GoalsView } from './components/GoalsView.tsx';
@@ -46,7 +48,7 @@ import type {
   WeightLogEntry,
 } from './types.ts';
 
-type ActiveTab = 'today' | 'meals' | 'community' | 'analytics' | 'goals' | 'profile';
+type ActiveTab = 'today' | 'meals' | 'foods' | 'community' | 'analytics' | 'goals' | 'profile';
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -78,6 +80,8 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso());
+  const [pendingOpenNewMeal, setPendingOpenNewMeal] = useState(false);
+  const [pendingEditMeal, setPendingEditMeal] = useState<Meal | null>(null);
 
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
   const [accountStats, setAccountStats] = useState<AccountStats>({
@@ -889,6 +893,7 @@ export default function App() {
   const navItems: { id: ActiveTab; label: string; icon: typeof CalendarCheck }[] = [
     { id: 'today', label: 'Today', icon: CalendarCheck },
     { id: 'meals', label: 'My Meals', icon: ChefHat },
+    { id: 'foods', label: 'Foods List', icon: UtensilsCrossed },
     { id: 'community', label: 'Community', icon: Globe },
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
     { id: 'goals', label: 'Goals', icon: Target },
@@ -1006,6 +1011,19 @@ export default function App() {
             )}
             <button
               type="button"
+              onClick={() => setActiveTab('foods')}
+              aria-label="Foods List"
+              title="Meals & Ingredients List"
+              className={`min-h-[38px] min-w-[38px] rounded-lg border flex items-center justify-center cursor-pointer ${
+                activeTab === 'foods'
+                  ? 'border-[#132A20] bg-[#132A20] text-white'
+                  : 'border-[#E2EBE4] text-[#476355] hover:bg-[#F6FAF7]'
+              }`}
+            >
+              <UtensilsCrossed className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('profile')}
               aria-label="Profile"
               className={`min-h-[38px] min-w-[38px] rounded-lg border flex items-center justify-center cursor-pointer ${
@@ -1075,6 +1093,39 @@ export default function App() {
               onLookupBarcode={handleLookupBarcode}
               onParseNutritionLabel={handleParseNutritionLabel}
               userRole={userProfile.role}
+              initialOpenNewMeal={pendingOpenNewMeal}
+              initialEditMeal={pendingEditMeal}
+              onConsumeInitialMeal={() => {
+                setPendingOpenNewMeal(false);
+                setPendingEditMeal(null);
+              }}
+            />
+          )}
+
+          {activeTab === 'foods' && (
+            <FoodsCatalogView
+              meals={meals}
+              sharedMeals={sharedMeals}
+              ingredients={ingredients}
+              currentUserId={userProfile.id}
+              userRole={userProfile.role}
+              onAddMeal={() => {
+                setPendingEditMeal(null);
+                setPendingOpenNewMeal(true);
+                setActiveTab('meals');
+              }}
+              onEditMeal={(meal) => {
+                setPendingOpenNewMeal(false);
+                setPendingEditMeal(meal);
+                setActiveTab('meals');
+              }}
+              onLogMeal={handleQuickLogMeal}
+              onLogIngredient={handleQuickLogIngredient}
+              onSaveIngredient={handleSaveIngredient}
+              onToggleFavoriteIngredient={handleToggleFavoriteIngredient}
+              onLookupIngredient={handleLookupIngredient}
+              onLookupBarcode={handleLookupBarcode}
+              onParseNutritionLabel={handleParseNutritionLabel}
             />
           )}
 

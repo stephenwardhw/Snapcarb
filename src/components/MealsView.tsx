@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -89,6 +89,9 @@ interface MealsViewProps {
     signal?: AbortSignal
   ) => Promise<NutritionLabelResult>;
   userRole?: string;
+  initialOpenNewMeal?: boolean;
+  initialEditMeal?: Meal | null;
+  onConsumeInitialMeal?: () => void;
 }
 
 interface DraftItem {
@@ -114,6 +117,9 @@ export const MealsView: React.FC<MealsViewProps> = ({
   onLookupBarcode,
   onParseNutritionLabel,
   userRole = 'user',
+  initialOpenNewMeal = false,
+  initialEditMeal = null,
+  onConsumeInitialMeal,
 }) => {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [editingId, setEditingId] = useState<number | undefined>(undefined);
@@ -297,6 +303,17 @@ export const MealsView: React.FC<MealsViewProps> = ({
     setError(null);
     setBuilderOpen(true);
   };
+
+  useEffect(() => {
+    if (initialEditMeal) {
+      openEditMeal(initialEditMeal);
+      onConsumeInitialMeal?.();
+    } else if (initialOpenNewMeal) {
+      openNewMeal();
+      onConsumeInitialMeal?.();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialOpenNewMeal, initialEditMeal]);
 
   const handleMealPhotoSelected = async (file: File | undefined) => {
     if (!file) return;
