@@ -1369,6 +1369,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
                         <option value="tbsp">tbsp</option>
                         <option value="tsp">tsp</option>
                         <option value="cup">cup</option>
+                        <option value="l">litre (L)</option>
                         <option value="piece">piece</option>
                         <option value="serving">serving</option>
                       </select>

@@ -242,6 +242,15 @@ export interface Meal {
   createdAt?: string;
 }
 
+export interface UserServingPreference {
+  id?: number;
+  mealId: number | null;
+  ingredientId: number | null;
+  quantity: number;
+  unit: string;
+  updatedAt?: string;
+}
+
 export interface DailyLogEntry {
   id: number;
   userId: number;

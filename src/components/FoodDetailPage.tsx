@@ -9,17 +9,21 @@ import {
   Globe,
   Layers,
   Loader2,
+  Scale,
+  SlidersHorizontal,
   Star,
   Utensils,
 } from 'lucide-react';
 import {
   computeIngredientMacros,
+  computeMealMacrosForQuantity,
   formatIngredientServing,
+  formatUnitLabel,
   getIngredientServingMacros,
   roundMacro,
   sumMacros,
 } from '../lib/macros.ts';
-import type { Ingredient, Meal } from '../types.ts';
+import type { Ingredient, Meal, UserServingPreference } from '../types.ts';
 
 interface FoodDetailPageProps {
   meal?: Meal;
@@ -35,6 +39,9 @@ interface FoodDetailPageProps {
   onEditMeal: (meal: Meal) => void;
   onEditIngredient: (ingredient: Ingredient) => void;
   onToggleFavoriteIngredient: (id: number, isFavorite: boolean) => Promise<void>;
+  servingPreference?: UserServingPreference;
+  onOpenCustomLog: () => void;
+  onOpenSetServing: () => void;
 }
 
 interface MacroGridValues {
@@ -174,6 +181,9 @@ export const FoodDetailPage: React.FC<FoodDetailPageProps> = ({
   onEditMeal,
   onEditIngredient,
   onToggleFavoriteIngredient,
+  servingPreference,
+  onOpenCustomLog,
+  onOpenSetServing,
 }) => {
   const canManageAll = userRole === 'admin' || userRole === 'creator';
   const [logging, setLogging] = useState(false);
@@ -463,10 +473,37 @@ export const FoodDetailPage: React.FC<FoodDetailPageProps> = ({
                 type="button"
                 disabled={logging}
                 onClick={handleLog}
+                title={
+                  servingPreference
+                    ? `Log ${servingPreference.quantity} ${formatUnitLabel(servingPreference.unit, servingPreference.quantity)}`
+                    : 'Log 1 default serving'
+                }
                 className="min-h-[42px] px-4 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
               >
                 {logging && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>Log 1 Serving</span>
+                <span>
+                  {servingPreference
+                    ? `Log 1 Serving (${servingPreference.quantity} ${formatUnitLabel(servingPreference.unit, servingPreference.quantity)})`
+                    : 'Log 1 Serving'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenCustomLog}
+                className="min-h-[42px] px-3.5 rounded-xl border border-[#A7D7B8] bg-[#F6FAF7] hover:bg-[#EDF5EF] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Log Custom</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenSetServing}
+                className="min-h-[42px] px-3.5 rounded-xl border border-[#D4E2D7] bg-white hover:bg-[#F6FAF7] text-[#132A20] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Scale className="w-3.5 h-3.5 text-[#15803D]" />
+                <span>{servingPreference ? 'Change My Serving' : 'Set My Serving'}</span>
               </button>
 
               {ingredient && (
@@ -531,17 +568,74 @@ export const FoodDetailPage: React.FC<FoodDetailPageProps> = ({
 
         {perServingMacros && (
           <MacroCard
-            title="Nutrition per Serving"
-            subtitle={
-              meal
-                ? mealTotalGrams > 0
-                  ? `1 of ${mealServings} ${mealServings === 1 ? 'serving' : 'servings'} (~${roundMacro(mealTotalGrams / mealServings)} g)`
-                  : `1 of ${mealServings} ${mealServings === 1 ? 'serving' : 'servings'}`
-                : ingredient
-                  ? formatIngredientServing(ingredient)
-                  : undefined
+            title={
+              servingPreference
+                ? `My Serving Size (${servingPreference.quantity} ${formatUnitLabel(servingPreference.unit, servingPreference.quantity)})`
+                : 'Nutrition per Serving'
             }
-            macros={perServingMacros}
+            subtitle={
+              servingPreference
+                ? (() => {
+                    const custom = meal
+                      ? computeMealMacrosForQuantity(
+                          {
+                            calories: meal.totalCalories,
+                            protein: meal.totalProtein,
+                            fat: meal.totalFat,
+                            totalCarbs: meal.totalCarbs,
+                            fiber: meal.totalFiber,
+                            netCarbs: meal.totalNetCarbs,
+                          },
+                          mealTotalGrams,
+                          meal.servings,
+                          servingPreference.quantity,
+                          servingPreference.unit
+                        )
+                      : ingredient
+                        ? computeIngredientMacros(
+                            ingredient,
+                            servingPreference.quantity,
+                            servingPreference.unit
+                          )
+                        : null;
+                    return custom && custom.grams > 0
+                      ? `Personal serving · ~${custom.grams} g (click "Change My Serving" to adjust)`
+                      : 'Personal serving (only affects your account)';
+                  })()
+                : meal
+                  ? mealTotalGrams > 0
+                    ? `1 of ${mealServings} ${mealServings === 1 ? 'serving' : 'servings'} (~${roundMacro(mealTotalGrams / mealServings)} g)`
+                    : `1 of ${mealServings} ${mealServings === 1 ? 'serving' : 'servings'}`
+                  : ingredient
+                    ? formatIngredientServing(ingredient)
+                    : undefined
+            }
+            macros={
+              (servingPreference
+                ? meal
+                  ? computeMealMacrosForQuantity(
+                      {
+                        calories: meal.totalCalories,
+                        protein: meal.totalProtein,
+                        fat: meal.totalFat,
+                        totalCarbs: meal.totalCarbs,
+                        fiber: meal.totalFiber,
+                        netCarbs: meal.totalNetCarbs,
+                      },
+                      mealTotalGrams,
+                      meal.servings,
+                      servingPreference.quantity,
+                      servingPreference.unit
+                    )
+                  : ingredient
+                    ? computeIngredientMacros(
+                        ingredient,
+                        servingPreference.quantity,
+                        servingPreference.unit
+                      )
+                    : null
+                : null) ?? perServingMacros
+            }
           />
         )}
       </div>

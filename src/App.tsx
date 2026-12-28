@@ -45,6 +45,7 @@ import type {
   Meal,
   NutritionLabelResult,
   UserProfile,
+  UserServingPreference,
   WeightLogEntry,
 } from './types.ts';
 
@@ -104,6 +105,7 @@ export default function App() {
   const [ingredients, setIngredients] = useState<Ingredient[]>([]);
   const [meals, setMeals] = useState<Meal[]>([]);
   const [sharedMeals, setSharedMeals] = useState<Meal[]>([]);
+  const [servingPreferences, setServingPreferences] = useState<UserServingPreference[]>([]);
   const [weightLogs, setWeightLogs] = useState<WeightLogEntry[]>([]);
   const [dailyEntries, setDailyEntries] = useState<DailyLogEntry[]>([]);
   const [dailyTotals, setDailyTotals] = useState<MacroTotals>({
@@ -190,17 +192,19 @@ export default function App() {
     setAllowCommunitySharing(meData.appPolicy?.allowCommunitySharing !== false);
     setAnnouncement(meData.appPolicy?.announcement || '');
 
-    const [ingRes, mealsRes, sharedRes, weightRes] = await Promise.all([
+    const [ingRes, mealsRes, sharedRes, weightRes, prefsRes] = await Promise.all([
       authFetch('/api/ingredients'),
       authFetch('/api/meals'),
       authFetch('/api/meals/shared'),
       authFetch('/api/weight-logs'),
+      authFetch('/api/serving-preferences'),
     ]);
 
     if (ingRes.ok) setIngredients((await ingRes.json()).ingredients ?? []);
     if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
     if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
     if (weightRes.ok) setWeightLogs((await weightRes.json()).weightLogs ?? []);
+    if (prefsRes.ok) setServingPreferences((await prefsRes.json()).preferences ?? []);
 
     await Promise.all([
       loadLogsForDate(selectedDate),
@@ -699,6 +703,63 @@ export default function App() {
     setActiveTab('today');
   };
 
+  const handleSaveServingPreference = async (payload: {
+    mealId?: number;
+    ingredientId?: number;
+    quantity: number;
+    unit: string;
+  }) => {
+    const res = await authFetch('/api/serving-preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || 'Unable to save serving size.');
+    const saved: UserServingPreference = body.preference;
+    setServingPreferences((prev) => {
+      const filtered = prev.filter((p) => {
+        if (saved.mealId !== null) return p.mealId !== saved.mealId;
+        return p.ingredientId !== saved.ingredientId;
+      });
+      return [...filtered, saved];
+    });
+  };
+
+  const handleResetServingPreference = async (target: {
+    mealId?: number;
+    ingredientId?: number;
+  }) => {
+    const qs =
+      target.mealId !== undefined
+        ? `mealId=${encodeURIComponent(String(target.mealId))}`
+        : `ingredientId=${encodeURIComponent(String(target.ingredientId ?? ''))}`;
+    const res = await authFetch(`/api/serving-preferences?${qs}`, {
+      method: 'DELETE',
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || 'Unable to reset serving size.');
+    setServingPreferences((prev) =>
+      prev.filter((p) => {
+        if (target.mealId !== undefined) return p.mealId !== target.mealId;
+        return p.ingredientId !== target.ingredientId;
+      })
+    );
+  };
+
+  const handleLogCustomFood = async (payload: {
+    mealId?: number;
+    ingredientId?: number;
+    quantity: number;
+    unit: string;
+    mealSlot: string;
+    logDate: string;
+    notes?: string;
+  }) => {
+    await handleLogMeal(payload);
+    setSelectedDate(payload.logDate);
+    setActiveTab('today');
+  };
+
   const handleLookupShareCode = async (code: string): Promise<Meal | null> => {
     const res = await authFetch(`/api/meals/share-lookup/${encodeURIComponent(code)}`);
     if (!res.ok) return null;
@@ -1094,6 +1155,8 @@ export default function App() {
               meals={meals}
               sharedMeals={sharedMeals}
               ingredients={ingredients}
+              servingPreferences={servingPreferences}
+              selectedDate={selectedDate}
               currentUserId={userProfile.id}
               userRole={userProfile.role}
               onAddMeal={() => {
@@ -1108,6 +1171,9 @@ export default function App() {
               }}
               onLogMeal={handleQuickLogMeal}
               onLogIngredient={handleQuickLogIngredient}
+              onLogCustom={handleLogCustomFood}
+              onSaveServingPreference={handleSaveServingPreference}
+              onResetServingPreference={handleResetServingPreference}
               onSaveIngredient={handleSaveIngredient}
               onToggleFavoriteIngredient={handleToggleFavoriteIngredient}
               onLookupIngredient={handleLookupIngredient}

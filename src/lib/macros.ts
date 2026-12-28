@@ -1,4 +1,4 @@
-export type QuantityUnit = 'g' | 'oz' | 'tbsp' | 'tsp' | 'cup' | 'piece' | 'serving';
+export type QuantityUnit = 'g' | 'oz' | 'tbsp' | 'tsp' | 'cup' | 'l' | 'piece' | 'serving';
 
 export interface IngredientNutrition {
   id: number;
@@ -29,9 +29,48 @@ export const UNIT_GRAM_MULTIPLIERS: Record<QuantityUnit, number> = {
   tbsp: 15,
   tsp: 5,
   cup: 240,
+  l: 1000,
   piece: 1,
   serving: 1,
 };
+
+export const MEASUREMENT_UNIT_OPTIONS: ReadonlyArray<{
+  value: QuantityUnit;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'g', label: 'grams (g)', shortLabel: 'g' },
+  { value: 'oz', label: 'ounces (oz)', shortLabel: 'oz' },
+  { value: 'tbsp', label: 'tbsp', shortLabel: 'tbsp' },
+  { value: 'tsp', label: 'tsp', shortLabel: 'tsp' },
+  { value: 'cup', label: 'cup', shortLabel: 'cup' },
+  { value: 'l', label: 'litre (L)', shortLabel: 'L' },
+  { value: 'piece', label: 'piece', shortLabel: 'piece' },
+  { value: 'serving', label: 'serving', shortLabel: 'serving' },
+];
+
+export function normalizeQuantityUnit(raw: unknown): QuantityUnit | null {
+  const cleaned = String(raw ?? '').trim().toLowerCase();
+  if (cleaned === 'litre' || cleaned === 'liter' || cleaned === 'litres' || cleaned === 'liters' || cleaned === 'l') {
+    return 'l';
+  }
+  if (cleaned === 'gram' || cleaned === 'grams' || cleaned === 'g') return 'g';
+  if (cleaned === 'ounce' || cleaned === 'ounces' || cleaned === 'oz') return 'oz';
+  if (cleaned === 'tbsp' || cleaned === 'tablespoon' || cleaned === 'tablespoons') return 'tbsp';
+  if (cleaned === 'tsp' || cleaned === 'teaspoon' || cleaned === 'teaspoons') return 'tsp';
+  if (cleaned === 'cup' || cleaned === 'cups') return 'cup';
+  if (cleaned === 'piece' || cleaned === 'pieces') return 'piece';
+  if (cleaned === 'serving' || cleaned === 'servings') return 'serving';
+  return null;
+}
+
+export function formatUnitLabel(unit: string, quantity?: number): string {
+  const norm = normalizeQuantityUnit(unit) ?? unit;
+  if (norm === 'l') return 'L';
+  if (norm === 'serving' && quantity !== undefined && quantity !== 1) return 'servings';
+  if (norm === 'piece' && quantity !== undefined && quantity !== 1) return 'pieces';
+  return norm;
+}
 
 export function roundMacro(value: number): number {
   return Math.round(value * 10) / 10;
@@ -43,12 +82,55 @@ export function resolveGrams(
   gramsPerUnit: number
 ): number {
   const safeQty = Math.max(0, Number.isFinite(quantity) ? quantity : 0);
-  if (unit === 'piece' || unit === 'serving') {
+  const norm = normalizeQuantityUnit(unit) ?? (unit as QuantityUnit);
+  if (norm === 'piece' || norm === 'serving') {
     const unitWeight = gramsPerUnit > 0 ? gramsPerUnit : 100;
     return roundMacro(safeQty * unitWeight);
   }
-  const multiplier = UNIT_GRAM_MULTIPLIERS[unit as QuantityUnit] ?? 1;
+  const multiplier = UNIT_GRAM_MULTIPLIERS[norm] ?? 1;
   return roundMacro(safeQty * multiplier);
+}
+
+export function computeMealMacrosForQuantity(
+  mealTotals: {
+    calories: number;
+    protein: number;
+    fat: number;
+    totalCarbs: number;
+    fiber: number;
+    netCarbs?: number;
+  },
+  mealTotalGrams: number,
+  mealServings: number,
+  quantity: number,
+  unit: string
+): MacroSummary | null {
+  const safeQty = Math.max(0, Number.isFinite(quantity) ? quantity : 0);
+  const safeServings = Math.max(0.5, Number.isFinite(mealServings) ? mealServings : 1);
+  const norm = normalizeQuantityUnit(unit) ?? 'serving';
+
+  let ratio: number;
+  let grams: number;
+
+  if (norm === 'serving' || norm === 'piece') {
+    ratio = safeQty / safeServings;
+    grams = mealTotalGrams > 0 ? roundMacro(mealTotalGrams * ratio) : 0;
+  } else {
+    if (mealTotalGrams <= 0) {
+      return null;
+    }
+    grams = resolveGrams(safeQty, norm, mealTotalGrams / safeServings);
+    ratio = grams / mealTotalGrams;
+  }
+
+  const calories = roundMacro(mealTotals.calories * ratio);
+  const protein = roundMacro(mealTotals.protein * ratio);
+  const fat = roundMacro(mealTotals.fat * ratio);
+  const totalCarbs = roundMacro(mealTotals.totalCarbs * ratio);
+  const fiber = roundMacro(mealTotals.fiber * ratio);
+  const netCarbs = roundMacro(Math.max(0, totalCarbs - fiber));
+
+  return { grams, calories, protein, fat, totalCarbs, fiber, netCarbs };
 }
 
 export function computeIngredientMacros(

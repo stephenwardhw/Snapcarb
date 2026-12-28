@@ -110,6 +110,29 @@ export const userIngredientFavorites = pgTable(
   (t) => [uniqueIndex('user_ing_fav_unique_idx').on(t.userId, t.ingredientId)]
 );
 
+export const userServingPreferences = pgTable(
+  'user_serving_preferences',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    mealId: integer('meal_id').references(() => meals.id, {
+      onDelete: 'cascade',
+    }),
+    ingredientId: integer('ingredient_id').references(() => ingredients.id, {
+      onDelete: 'cascade',
+    }),
+    quantity: doublePrecision('quantity').notNull(),
+    unit: text('unit').notNull().default('g'),
+    updatedAt: timestamp('updated_at').defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('user_serving_pref_meal_idx').on(t.userId, t.mealId),
+    uniqueIndex('user_serving_pref_ing_idx').on(t.userId, t.ingredientId),
+  ]
+);
+
 export const meals = pgTable('meals', {
   id: serial('id').primaryKey(),
   userId: integer('user_id')

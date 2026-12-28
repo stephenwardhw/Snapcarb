@@ -49,6 +49,7 @@ const UNITS = [
   { value: 'tbsp', label: 'tbsp' },
   { value: 'tsp', label: 'tsp' },
   { value: 'cup', label: 'cup' },
+  { value: 'l', label: 'litre (L)' },
 ];
 
 interface IngredientFormModalProps {

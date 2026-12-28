@@ -14,6 +14,7 @@ import {
   quickItems,
   systemSettings,
   userIngredientFavorites,
+  userServingPreferences,
   users,
   weightLogs,
 } from '../db/schema.ts';
@@ -24,6 +25,9 @@ import {
 } from '../db/permissions.ts';
 import {
   computeIngredientMacros,
+  computeMealMacrosForQuantity,
+  formatUnitLabel,
+  normalizeQuantityUnit,
   parseServingGrams,
   perServingToPer100g,
   roundMacro,
@@ -381,7 +385,7 @@ apiRouter.put('/goals', async (req: AuthRequest, res) => {
   }
 });
 
-const ALLOWED_INGREDIENT_UNITS = new Set(['g', 'oz', 'tbsp', 'tsp', 'cup', 'piece', 'serving']);
+const ALLOWED_INGREDIENT_UNITS = new Set(['g', 'oz', 'tbsp', 'tsp', 'cup', 'l', 'piece', 'serving']);
 
 export function canManageAllIngredients(role: string): boolean {
   return role === 'admin' || role === 'creator';
@@ -393,13 +397,14 @@ export function normalizeIngredientInput(rawBody: Record<string, unknown>) {
     throw new Error('Ingredient name is required.');
   }
   const category = String(rawBody?.category ?? 'Packaged / Quick').trim().slice(0, 40) || 'Packaged / Quick';
-  const rawUnit = String(rawBody?.defaultUnit ?? '').trim().toLowerCase();
+  const normalizedUnit = normalizeQuantityUnit(rawBody?.defaultUnit);
   const inputMode = rawBody?.inputMode === 'serving' ? 'serving' : 'per100g';
-  const defaultUnit = ALLOWED_INGREDIENT_UNITS.has(rawUnit)
-    ? rawUnit
-    : inputMode === 'serving'
-      ? 'serving'
-      : 'g';
+  const defaultUnit =
+    normalizedUnit && ALLOWED_INGREDIENT_UNITS.has(normalizedUnit)
+      ? normalizedUnit
+      : inputMode === 'serving'
+        ? 'serving'
+        : 'g';
 
   const rawBarcode = String(rawBody?.barcode ?? '').trim();
   if (rawBarcode && !/^\d{8,14}$/.test(rawBarcode)) {
@@ -510,7 +515,7 @@ function roundPrecise(value: number): number {
 }
 
 function validateMealImagePath(raw: unknown): string | null {
-  if (raw === null || raw === '') return null;
+  if (raw === undefined || raw === null || raw === '') return null;
   if (typeof raw !== 'string') {
     throw new Error('Invalid meal photo format.');
   }
@@ -728,8 +733,11 @@ async function resolveCompositeIngredientData(
     if (!Number.isFinite(quantity) || quantity <= 0) {
       throw new Error('Component quantities must be greater than 0.');
     }
-    const rawCompUnit = String(item?.unit ?? 'g').trim().toLowerCase();
-    const unit = ALLOWED_INGREDIENT_UNITS.has(rawCompUnit) ? rawCompUnit : 'g';
+    const normalizedCompUnit = normalizeQuantityUnit(item?.unit);
+    const unit =
+      normalizedCompUnit && ALLOWED_INGREDIENT_UNITS.has(normalizedCompUnit)
+        ? normalizedCompUnit
+        : 'g';
     return { ingredientId, quantity: Math.min(50000, roundPrecise(quantity)), unit };
   });
 
@@ -2154,6 +2162,246 @@ apiRouter.delete('/meals/:id', async (req: AuthRequest, res) => {
   }
 });
 
+// Per-user serving size preferences for meals & ingredients
+apiRouter.get('/serving-preferences', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const runQuery = () =>
+      db
+        .select({
+          id: userServingPreferences.id,
+          mealId: userServingPreferences.mealId,
+          ingredientId: userServingPreferences.ingredientId,
+          quantity: userServingPreferences.quantity,
+          unit: userServingPreferences.unit,
+          updatedAt: userServingPreferences.updatedAt,
+        })
+        .from(userServingPreferences)
+        .where(eq(userServingPreferences.userId, dbUser.id));
+
+    let rows;
+    try {
+      rows = await runQuery();
+    } catch (err) {
+      if (isPermissionDeniedError(err) && (await tryGrantAppUserPrivileges())) {
+        rows = await runQuery();
+      } else {
+        throw err;
+      }
+    }
+
+    res.json({ preferences: rows });
+  } catch (error) {
+    console.error('Failed to load serving preferences:', error);
+    res.status(500).json({ error: 'Unable to load serving preferences.' });
+  }
+});
+
+apiRouter.put('/serving-preferences', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const hasMeal = req.body?.mealId !== undefined && req.body?.mealId !== null && req.body?.mealId !== '';
+    const hasIng =
+      req.body?.ingredientId !== undefined &&
+      req.body?.ingredientId !== null &&
+      req.body?.ingredientId !== '';
+
+    if (hasMeal === hasIng) {
+      res.status(400).json({ error: 'Specify either a mealId or an ingredientId.' });
+      return;
+    }
+
+    const quantity = Number(req.body?.quantity);
+    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > 50000) {
+      res.status(400).json({ error: 'Serving quantity must be between 0.01 and 50,000.' });
+      return;
+    }
+    const cleanQty = Math.round(quantity * 100) / 100;
+
+    const unit = normalizeQuantityUnit(req.body?.unit);
+    if (!unit || !ALLOWED_INGREDIENT_UNITS.has(unit)) {
+      res.status(400).json({ error: 'Select a valid serving unit (g, oz, tbsp, tsp, cup, L, piece, serving).' });
+      return;
+    }
+
+    let mealId: number | null = null;
+    let ingredientId: number | null = null;
+
+    if (hasMeal) {
+      const targetMealId = Number(req.body.mealId);
+      if (!Number.isInteger(targetMealId) || targetMealId <= 0) {
+        res.status(400).json({ error: 'Invalid meal ID.' });
+        return;
+      }
+      const [meal] = await db
+        .select({ id: meals.id })
+        .from(meals)
+        .where(
+          and(
+            eq(meals.id, targetMealId),
+            or(eq(meals.userId, dbUser.id), eq(meals.isShared, true))
+          )
+        )
+        .limit(1);
+      if (!meal) {
+        res.status(404).json({ error: 'Meal not found.' });
+        return;
+      }
+      // If user picks a weight/volume unit for a meal, ensure the meal has weighted ingredients
+      if (unit !== 'serving' && unit !== 'piece') {
+        const weightRows = await db
+          .select({ total: sql<number>`coalesce(sum(${mealIngredients.grams}), 0)::float` })
+          .from(mealIngredients)
+          .where(eq(mealIngredients.mealId, meal.id));
+        const totalGrams = Number(weightRows[0]?.total ?? 0);
+        if (totalGrams <= 0) {
+          res.status(400).json({
+            error: 'This meal has no weighted ingredients, so use servings instead of weight or volume.',
+          });
+          return;
+        }
+      }
+      mealId = meal.id;
+    } else {
+      const targetIngId = Number(req.body.ingredientId);
+      if (!Number.isInteger(targetIngId) || targetIngId <= 0) {
+        res.status(400).json({ error: 'Invalid ingredient ID.' });
+        return;
+      }
+      const [ing] = await db
+        .select({ id: ingredients.id })
+        .from(ingredients)
+        .where(
+          and(
+            eq(ingredients.id, targetIngId),
+            or(
+              eq(ingredients.isShared, true),
+              eq(ingredients.isGlobal, true),
+              eq(ingredients.createdByUserId, dbUser.id)
+            )
+          )
+        )
+        .limit(1);
+      if (!ing) {
+        res.status(404).json({ error: 'Ingredient not found.' });
+        return;
+      }
+      ingredientId = ing.id;
+    }
+
+    const upsertPref = async () => {
+      const existing = await db
+        .select({ id: userServingPreferences.id })
+        .from(userServingPreferences)
+        .where(
+          mealId !== null
+            ? and(
+                eq(userServingPreferences.userId, dbUser.id),
+                eq(userServingPreferences.mealId, mealId)
+              )
+            : and(
+                eq(userServingPreferences.userId, dbUser.id),
+                eq(userServingPreferences.ingredientId, ingredientId!)
+              )
+        )
+        .limit(1);
+
+      if (existing.length > 0) {
+        const [updated] = await db
+          .update(userServingPreferences)
+          .set({ quantity: cleanQty, unit, updatedAt: new Date() })
+          .where(eq(userServingPreferences.id, existing[0].id))
+          .returning({
+            id: userServingPreferences.id,
+            mealId: userServingPreferences.mealId,
+            ingredientId: userServingPreferences.ingredientId,
+            quantity: userServingPreferences.quantity,
+            unit: userServingPreferences.unit,
+            updatedAt: userServingPreferences.updatedAt,
+          });
+        return updated;
+      }
+
+      const [inserted] = await db
+        .insert(userServingPreferences)
+        .values({
+          userId: dbUser.id,
+          mealId,
+          ingredientId,
+          quantity: cleanQty,
+          unit,
+          updatedAt: new Date(),
+        })
+        .returning({
+          id: userServingPreferences.id,
+          mealId: userServingPreferences.mealId,
+          ingredientId: userServingPreferences.ingredientId,
+          quantity: userServingPreferences.quantity,
+          unit: userServingPreferences.unit,
+          updatedAt: userServingPreferences.updatedAt,
+        });
+      return inserted;
+    };
+
+    let preference;
+    try {
+      preference = await upsertPref();
+    } catch (err) {
+      if (isPermissionDeniedError(err) && (await tryGrantAppUserPrivileges())) {
+        preference = await upsertPref();
+      } else {
+        throw err;
+      }
+    }
+
+    res.json({ preference });
+  } catch (error) {
+    console.error('Failed to save serving preference:', error);
+    res.status(500).json({ error: 'Unable to save serving preference.' });
+  }
+});
+
+apiRouter.delete('/serving-preferences', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const rawMealId = req.query.mealId ?? req.body?.mealId;
+    const rawIngId = req.query.ingredientId ?? req.body?.ingredientId;
+    const hasMeal = rawMealId !== undefined && rawMealId !== null && rawMealId !== '';
+    const hasIng = rawIngId !== undefined && rawIngId !== null && rawIngId !== '';
+
+    if (hasMeal === hasIng) {
+      res.status(400).json({ error: 'Specify either a mealId or an ingredientId to reset.' });
+      return;
+    }
+
+    const cond = hasMeal
+      ? and(
+          eq(userServingPreferences.userId, dbUser.id),
+          eq(userServingPreferences.mealId, Number(rawMealId))
+        )
+      : and(
+          eq(userServingPreferences.userId, dbUser.id),
+          eq(userServingPreferences.ingredientId, Number(rawIngId))
+        );
+
+    const runDelete = () => db.delete(userServingPreferences).where(cond);
+    try {
+      await runDelete();
+    } catch (err) {
+      if (isPermissionDeniedError(err) && (await tryGrantAppUserPrivileges())) {
+        await runDelete();
+      } else {
+        throw err;
+      }
+    }
+
+    res.json({ deleted: true });
+  } catch (error) {
+    console.error('Failed to reset serving preference:', error);
+    res.status(500).json({ error: 'Unable to reset serving preference.' });
+  }
+});
+
 apiRouter.get('/logs', async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
@@ -2228,15 +2476,70 @@ apiRouter.post('/logs', async (req: AuthRequest, res) => {
         return;
       }
 
-      const ratio = servings / Math.max(0.5, meal.servings);
-      mealId = meal.id;
-      entryName = meal.name;
-      calories = roundMacro(meal.totalCalories * ratio);
-      protein = roundMacro(meal.totalProtein * ratio);
-      fat = roundMacro(meal.totalFat * ratio);
-      totalCarbs = roundMacro(meal.totalCarbs * ratio);
-      fiber = roundMacro(meal.totalFiber * ratio);
-      netCarbs = roundMacro(Math.max(0, totalCarbs - fiber));
+      const hasCustomUnit =
+        req.body?.unit !== undefined &&
+        req.body?.unit !== null &&
+        String(req.body.unit).trim() !== '';
+      const hasCustomQty =
+        req.body?.quantity !== undefined &&
+        req.body?.quantity !== null &&
+        Number.isFinite(Number(req.body.quantity)) &&
+        Number(req.body.quantity) > 0;
+
+      if (hasCustomUnit && hasCustomQty) {
+        const unit = normalizeQuantityUnit(req.body.unit);
+        if (!unit || !ALLOWED_INGREDIENT_UNITS.has(unit)) {
+          res.status(400).json({ error: 'Select a valid serving unit.' });
+          return;
+        }
+        const quantity = Math.max(0.01, Math.min(50000, Number(req.body.quantity)));
+        const weightRows = await db
+          .select({ total: sql<number>`coalesce(sum(${mealIngredients.grams}), 0)::float` })
+          .from(mealIngredients)
+          .where(eq(mealIngredients.mealId, meal.id));
+        const mealTotalGrams = Number(weightRows[0]?.total ?? 0);
+
+        const macros = computeMealMacrosForQuantity(
+          {
+            calories: meal.totalCalories,
+            protein: meal.totalProtein,
+            fat: meal.totalFat,
+            totalCarbs: meal.totalCarbs,
+            fiber: meal.totalFiber,
+            netCarbs: meal.totalNetCarbs,
+          },
+          mealTotalGrams,
+          meal.servings,
+          quantity,
+          unit
+        );
+        if (!macros) {
+          res.status(400).json({
+            error: 'This meal has no weighted ingredients, so log it by servings instead.',
+          });
+          return;
+        }
+
+        mealId = meal.id;
+        servings = quantity;
+        entryName = `${meal.name} (${quantity} ${formatUnitLabel(unit, quantity)})`;
+        calories = macros.calories;
+        protein = macros.protein;
+        fat = macros.fat;
+        totalCarbs = macros.totalCarbs;
+        fiber = macros.fiber;
+        netCarbs = macros.netCarbs;
+      } else {
+        const ratio = servings / Math.max(0.5, meal.servings);
+        mealId = meal.id;
+        entryName = meal.name;
+        calories = roundMacro(meal.totalCalories * ratio);
+        protein = roundMacro(meal.totalProtein * ratio);
+        fat = roundMacro(meal.totalFat * ratio);
+        totalCarbs = roundMacro(meal.totalCarbs * ratio);
+        fiber = roundMacro(meal.totalFiber * ratio);
+        netCarbs = roundMacro(Math.max(0, totalCarbs - fiber));
+      }
     } else if (req.body?.ingredientId) {
       const targetIngId = Number(req.body.ingredientId);
       const [ing] = await db
@@ -2259,12 +2562,12 @@ apiRouter.post('/logs', async (req: AuthRequest, res) => {
         return;
       }
 
-      const quantity = Math.max(0.01, Number(req.body?.quantity) || 1);
-      const unit = String(req.body?.unit || ing.defaultUnit || 'g');
+      const quantity = Math.max(0.01, Math.min(50000, Number(req.body?.quantity) || 1));
+      const unit = normalizeQuantityUnit(req.body?.unit) ?? normalizeQuantityUnit(ing.defaultUnit) ?? 'g';
       const macros = computeIngredientMacros(ing, quantity, unit);
       ingredientId = ing.id;
       servings = quantity;
-      entryName = `${ing.name} (${quantity} ${unit})`;
+      entryName = `${ing.name} (${quantity} ${formatUnitLabel(unit, quantity)})`;
       calories = macros.calories;
       protein = macros.protein;
       fat = macros.fat;
