@@ -75,8 +75,24 @@ export const ingredients = pgTable('ingredients', {
   fiberPer100g: doublePrecision('fiber_per_100g').notNull().default(0),
   isGlobal: boolean('is_global').notNull().default(false),
   isShared: boolean('is_shared').notNull().default(true),
+  isComposite: boolean('is_composite').notNull().default(false),
+  yieldServings: doublePrecision('yield_servings').notNull().default(1),
+  instructions: text('instructions').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const ingredientComponents = pgTable('ingredient_components', {
+  id: serial('id').primaryKey(),
+  parentIngredientId: integer('parent_ingredient_id')
+    .references(() => ingredients.id, { onDelete: 'cascade' })
+    .notNull(),
+  componentIngredientId: integer('component_ingredient_id')
+    .references(() => ingredients.id, { onDelete: 'restrict' })
+    .notNull(),
+  quantity: doublePrecision('quantity').notNull(),
+  unit: text('unit').notNull().default('g'),
+  grams: doublePrecision('grams').notNull(),
 });
 
 export const userIngredientFavorites = pgTable(
@@ -107,6 +123,7 @@ export const meals = pgTable('meals', {
   isFeatured: boolean('is_featured').notNull().default(false),
   shareCode: text('share_code').notNull().unique(),
   imagePath: text('image_path'),
+  instructions: text('instructions').notNull().default(''),
   totalCalories: doublePrecision('total_calories').notNull().default(0),
   totalProtein: doublePrecision('total_protein').notNull().default(0),
   totalFat: doublePrecision('total_fat').notNull().default(0),
@@ -257,5 +274,18 @@ export const dailyLogsRelations = relations(dailyLogs, ({ one }) => ({
   meal: one(meals, {
     fields: [dailyLogs.mealId],
     references: [meals.id],
+  }),
+}));
+
+export const ingredientComponentsRelations = relations(ingredientComponents, ({ one }) => ({
+  parentIngredient: one(ingredients, {
+    fields: [ingredientComponents.parentIngredientId],
+    references: [ingredients.id],
+    relationName: 'composite_parent',
+  }),
+  componentIngredient: one(ingredients, {
+    fields: [ingredientComponents.componentIngredientId],
+    references: [ingredients.id],
+    relationName: 'composite_component',
   }),
 }));

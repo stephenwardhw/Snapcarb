@@ -210,7 +210,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
 
   const [ingFormOpen, setIngFormOpen] = useState(false);
   const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
-  const [ingFormMode, setIngFormMode] = useState<'barcode' | 'label' | null>(null);
+  const [ingFormMode, setIngFormMode] = useState<'barcode' | 'label' | 'composite' | null>(null);
   const [ingFormDefaultFav, setIngFormDefaultFav] = useState(true);
 
   // Move Entry Modal
@@ -2176,6 +2176,7 @@ export const DailyTrackerView: React.FC<DailyTrackerViewProps> = ({
         canMarkGlobal={userRole === 'admin' || userRole === 'creator'}
         defaultFavorite={ingFormDefaultFav}
         initialMode={ingFormMode}
+        availableIngredients={ingredients}
         onSave={handleSaveFromModal}
         onLookupIngredient={onLookupIngredient}
         onLookupBarcode={onLookupBarcode}

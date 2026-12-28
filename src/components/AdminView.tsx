@@ -179,7 +179,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
 
   // Unified Ingredient modal (barcode scan, nutrition label scan, add/edit any ingredient)
   const [ingModalOpen, setIngModalOpen] = useState(false);
-  const [ingModalMode, setIngModalMode] = useState<'barcode' | 'label' | null>(null);
+  const [ingModalMode, setIngModalMode] = useState<'barcode' | 'label' | 'composite' | null>(null);
   const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
 
   // Search, sort & pagination for Users tab
@@ -1157,8 +1157,15 @@ export const AdminView: React.FC<AdminViewProps> = ({
                 {ingPageData.items.map((ing) => (
                   <div key={ing.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
                     <div className="min-w-0">
-                      <span className="font-semibold text-[#132A20]">{ing.name}</span>
-                      <span className="text-[#527062] ml-2 font-mono tabular-nums">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[#132A20]">{ing.name}</span>
+                        {ing.isComposite && (
+                          <span className="rounded-md bg-[#E8F5EC] border border-[#C9E5D1] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#0F5D40]">
+                            Composite
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[#527062] font-mono tabular-nums">
                         {ing.category} · {ing.isGlobal ? 'Global' : `Shared (${ing.authorName || 'Member'})`} · {ing.caloriesPer100g} kcal/100g
                         {ing.barcode ? ` · UPC ${ing.barcode}` : ''}
                       </span>
@@ -1483,6 +1490,7 @@ export const AdminView: React.FC<AdminViewProps> = ({
         defaultGlobal={!editingIng}
         showFavoriteToggle={false}
         initialMode={ingModalMode}
+        availableIngredients={ingredientsList}
         onSave={handleSaveIngredientFromAdmin}
         onLookupIngredient={onLookupIngredient}
         onLookupBarcode={onLookupBarcode}

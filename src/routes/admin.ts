@@ -5,6 +5,7 @@ import { db } from '../db/index.ts';
 import {
   auditLogs,
   dailyLogs,
+  ingredientComponents,
   ingredients,
   mealIngredients,
   meals,
@@ -33,7 +34,7 @@ import {
   hashResetCode,
   revokeAllUserSessions,
 } from '../lib/localAuth.ts';
-import { normalizeIngredientInput } from './api.ts';
+import { fetchIngredientComponentsMap, normalizeIngredientInput } from './api.ts';
 
 const ALLOWED_ROLES = new Set(['user', 'creator', 'admin']);
 
@@ -376,6 +377,9 @@ adminRouter.get('/content', async (_req: AuthRequest, res) => {
         fiberPer100g: ingredients.fiberPer100g,
         isGlobal: ingredients.isGlobal,
         isShared: ingredients.isShared,
+        isComposite: ingredients.isComposite,
+        yieldServings: ingredients.yieldServings,
+        instructions: ingredients.instructions,
         createdAt: ingredients.createdAt,
         updatedAt: ingredients.updatedAt,
       })
@@ -383,12 +387,18 @@ adminRouter.get('/content', async (_req: AuthRequest, res) => {
       .leftJoin(users, eq(ingredients.createdByUserId, users.id))
       .orderBy(desc(ingredients.isGlobal), ingredients.name);
 
+    const compositeIds = allIngredients
+      .filter((row) => row.isComposite)
+      .map((row) => row.id);
+    const componentsMap = await fetchIngredientComponentsMap(compositeIds);
+
     res.json({
       meals: sharedMeals,
       ingredients: allIngredients.map((row) => ({
         ...row,
         authorName: row.authorName || (row.isGlobal ? 'SnapCarb' : 'Member'),
         isOwner: true,
+        components: row.isComposite ? componentsMap.get(row.id) ?? [] : [],
       })),
     });
   } catch (error) {
@@ -517,6 +527,19 @@ adminRouter.delete('/ingredients/:id', async (req: AuthRequest, res) => {
     if (used.length > 0) {
       res.status(409).json({
         error: 'Cannot delete an ingredient currently referenced by existing meals.',
+      });
+      return;
+    }
+
+    const usedInComposite = await db
+      .select({ id: ingredientComponents.id })
+      .from(ingredientComponents)
+      .where(eq(ingredientComponents.componentIngredientId, id))
+      .limit(1);
+
+    if (usedInComposite.length > 0) {
+      res.status(409).json({
+        error: 'Cannot delete an ingredient currently used inside a composite ingredient.',
       });
       return;
     }

@@ -459,6 +459,8 @@ export default function App() {
     id?: number;
     name: string;
     description: string;
+    instructions?: string;
+    imagePath?: string | null;
     category: string;
     servings: number;
     isShared: boolean;
@@ -528,11 +530,22 @@ export default function App() {
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || 'Failed to update ingredient.');
     const updated: Ingredient = body.ingredient;
-    setIngredients((prev) =>
-      prev
-        .map((item) => (item.id === id ? updated : item))
-        .sort((a, b) => a.name.localeCompare(b.name))
-    );
+    const [ingRes, mealsRes, sharedRes] = await Promise.all([
+      authFetch('/api/ingredients'),
+      authFetch('/api/meals'),
+      authFetch('/api/meals/shared'),
+    ]);
+    if (ingRes.ok) {
+      setIngredients((await ingRes.json()).ingredients ?? []);
+    } else {
+      setIngredients((prev) =>
+        prev
+          .map((item) => (item.id === id ? updated : item))
+          .sort((a, b) => a.name.localeCompare(b.name))
+      );
+    }
+    if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
+    if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
     return updated;
   };
 

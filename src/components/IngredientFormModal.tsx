@@ -1,10 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
+  Layers,
   Loader2,
+  Plus,
   ScanBarcode,
+  Search,
   Sparkles,
   Star,
+  Trash2,
   X,
 } from 'lucide-react';
 import { BarcodeScannerModal } from './BarcodeScannerModal.tsx';
@@ -14,6 +18,7 @@ import {
   parseServingGrams,
   perServingToPer100g,
   roundMacro,
+  sumMacros,
 } from '../lib/macros.ts';
 import type {
   Ingredient,
@@ -52,7 +57,8 @@ interface IngredientFormModalProps {
   defaultGlobal?: boolean;
   canMarkGlobal?: boolean;
   showFavoriteToggle?: boolean;
-  initialMode?: 'barcode' | 'label' | null;
+  initialMode?: 'barcode' | 'label' | 'composite' | null;
+  availableIngredients?: Ingredient[];
   onSave: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
   onLookupIngredient: (query: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
   onLookupBarcode: (code: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
@@ -61,6 +67,33 @@ interface IngredientFormModalProps {
     mimeType: string,
     signal?: AbortSignal
   ) => Promise<NutritionLabelResult>;
+}
+
+interface DraftComponent {
+  ingredient: Ingredient;
+  quantity: number;
+  unit: string;
+}
+
+function collectReachableComponentIds(
+  startId: number,
+  allIngredients: Ingredient[]
+): Set<number> {
+  const byId = new Map(allIngredients.map((i) => [i.id, i]));
+  const reachable = new Set<number>([startId]);
+  const stack = [startId];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    const ing = byId.get(current);
+    if (!ing?.components) continue;
+    for (const c of ing.components) {
+      if (!reachable.has(c.componentIngredientId)) {
+        reachable.add(c.componentIngredientId);
+        stack.push(c.componentIngredientId);
+      }
+    }
+  }
+  return reachable;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -146,11 +179,13 @@ export function IngredientFormModal({
   canMarkGlobal = false,
   showFavoriteToggle = true,
   initialMode = null,
+  availableIngredients = [],
   onSave,
   onLookupIngredient,
   onLookupBarcode,
   onParseNutritionLabel,
 }: IngredientFormModalProps) {
+  const [itemKind, setItemKind] = useState<'simple' | 'composite'>('simple');
   const [name, setName] = useState('');
   const [category, setCategory] = useState('Packaged / Quick');
   const [inputMode, setInputMode] = useState<'serving' | 'per100g'>('serving');
@@ -165,6 +200,13 @@ export function IngredientFormModal({
   const [fiber, setFiber] = useState('0');
   const [isFavorite, setIsFavorite] = useState(defaultFavorite);
   const [isGlobal, setIsGlobal] = useState(defaultGlobal);
+
+  // Composite recipe state
+  const [components, setComponents] = useState<DraftComponent[]>([]);
+  const [yieldServings, setYieldServings] = useState('1');
+  const [compositeUnit, setCompositeUnit] = useState<'piece' | 'serving'>('serving');
+  const [instructions, setInstructions] = useState('');
+  const [compSearch, setCompSearch] = useState('');
 
   const [lookupQuery, setLookupQuery] = useState('');
   const [lookupBusy, setLookupBusy] = useState(false);
@@ -204,6 +246,7 @@ export function IngredientFormModal({
     setError(null);
     setInfoNote(null);
     setLookupQuery('');
+    setCompSearch('');
 
     if (editingIngredient) {
       setName(editingIngredient.name);
@@ -211,38 +254,68 @@ export function IngredientFormModal({
       setBarcode(editingIngredient.barcode || '');
       setIsFavorite(Boolean(editingIngredient.isFavorite));
       setIsGlobal(Boolean(editingIngredient.isGlobal));
+      setInstructions(editingIngredient.instructions || '');
 
-      const isServingUnit =
-        editingIngredient.defaultUnit === 'serving' ||
-        editingIngredient.defaultUnit === 'piece';
-      if (isServingUnit && editingIngredient.gramsPerUnit > 0) {
-        const servingMacros = computeIngredientMacros(
-          editingIngredient,
-          1,
-          editingIngredient.defaultUnit
-        );
-        setInputMode('serving');
-        setDefaultUnit(editingIngredient.defaultUnit);
-        setServingLabel(formatIngredientServing(editingIngredient));
-        setGramsPerUnit(String(roundMacro(editingIngredient.gramsPerUnit)));
-        setCalories(String(servingMacros.calories));
-        setProtein(String(servingMacros.protein));
-        setFat(String(servingMacros.fat));
-        setTotalCarbs(String(servingMacros.totalCarbs));
-        setFiber(String(servingMacros.fiber));
+      if (editingIngredient.isComposite) {
+        setItemKind('composite');
+        setYieldServings(String(editingIngredient.yieldServings || 1));
+        setCompositeUnit(editingIngredient.defaultUnit === 'piece' ? 'piece' : 'serving');
+        setServingLabel(editingIngredient.servingLabel || '');
+        const byId = new Map(availableIngredients.map((i) => [i.id, i]));
+        const hydratedComps: DraftComponent[] = (editingIngredient.components ?? [])
+          .map((c) => {
+            const found = byId.get(c.componentIngredientId);
+            if (!found) return null;
+            return {
+              ingredient: found,
+              quantity: c.quantity,
+              unit: c.unit,
+            };
+          })
+          .filter((x): x is DraftComponent => x !== null);
+        setComponents(hydratedComps);
       } else {
-        setInputMode('per100g');
-        setDefaultUnit(editingIngredient.defaultUnit || 'g');
-        setServingLabel(editingIngredient.servingLabel || '100 g');
-        setGramsPerUnit(String(roundMacro(editingIngredient.gramsPerUnit || 1)));
-        setCalories(String(roundMacro(editingIngredient.caloriesPer100g)));
-        setProtein(String(roundMacro(editingIngredient.proteinPer100g)));
-        setFat(String(roundMacro(editingIngredient.fatPer100g)));
-        setTotalCarbs(String(roundMacro(editingIngredient.totalCarbsPer100g)));
-        setFiber(String(roundMacro(editingIngredient.fiberPer100g)));
+        setItemKind('simple');
+        setComponents([]);
+        setYieldServings('1');
+        setCompositeUnit('serving');
+        const isServingUnit =
+          editingIngredient.defaultUnit === 'serving' ||
+          editingIngredient.defaultUnit === 'piece';
+        if (isServingUnit && editingIngredient.gramsPerUnit > 0) {
+          const servingMacros = computeIngredientMacros(
+            editingIngredient,
+            1,
+            editingIngredient.defaultUnit
+          );
+          setInputMode('serving');
+          setDefaultUnit(editingIngredient.defaultUnit);
+          setServingLabel(formatIngredientServing(editingIngredient));
+          setGramsPerUnit(String(roundMacro(editingIngredient.gramsPerUnit)));
+          setCalories(String(servingMacros.calories));
+          setProtein(String(servingMacros.protein));
+          setFat(String(servingMacros.fat));
+          setTotalCarbs(String(servingMacros.totalCarbs));
+          setFiber(String(servingMacros.fiber));
+        } else {
+          setInputMode('per100g');
+          setDefaultUnit(editingIngredient.defaultUnit || 'g');
+          setServingLabel(editingIngredient.servingLabel || '100 g');
+          setGramsPerUnit(String(roundMacro(editingIngredient.gramsPerUnit || 1)));
+          setCalories(String(roundMacro(editingIngredient.caloriesPer100g)));
+          setProtein(String(roundMacro(editingIngredient.proteinPer100g)));
+          setFat(String(roundMacro(editingIngredient.fatPer100g)));
+          setTotalCarbs(String(roundMacro(editingIngredient.totalCarbsPer100g)));
+          setFiber(String(roundMacro(editingIngredient.fiberPer100g)));
+        }
       }
       setBarcodeOpen(false);
     } else {
+      setItemKind(initialMode === 'composite' ? 'composite' : 'simple');
+      setComponents([]);
+      setYieldServings('1');
+      setCompositeUnit('serving');
+      setInstructions('');
       setName('');
       setCategory('Packaged / Quick');
       setInputMode('serving');
@@ -280,7 +353,82 @@ export function IngredientFormModal({
     };
   }, []);
 
+  const compositeTotals = useMemo(() => {
+    return sumMacros(
+      components.map((c) => computeIngredientMacros(c.ingredient, c.quantity, c.unit))
+    );
+  }, [components]);
+
+  const yieldVal = Math.max(0.5, Number(yieldServings) || 1);
+  const compGramsPerUnit =
+    compositeTotals.grams > 0 ? roundMacro(compositeTotals.grams / yieldVal) : 0;
+  const compPer100g =
+    compositeTotals.grams > 0
+      ? perServingToPer100g(
+          {
+            calories: compositeTotals.calories,
+            protein: compositeTotals.protein,
+            fat: compositeTotals.fat,
+            totalCarbs: compositeTotals.totalCarbs,
+            fiber: compositeTotals.fiber,
+          },
+          compositeTotals.grams
+        )
+      : { caloriesPer100g: 0, proteinPer100g: 0, fatPer100g: 0, totalCarbsPer100g: 0, fiberPer100g: 0 };
+
+  const blockedComponentIds = useMemo(() => {
+    if (!editingIngredient) return new Set<number>();
+    const blocked = new Set<number>([editingIngredient.id]);
+    for (const candidate of availableIngredients) {
+      if (candidate.id === editingIngredient.id) continue;
+      if (
+        candidate.isComposite &&
+        collectReachableComponentIds(candidate.id, availableIngredients).has(
+          editingIngredient.id
+        )
+      ) {
+        blocked.add(candidate.id);
+      }
+    }
+    return blocked;
+  }, [editingIngredient, availableIngredients]);
+
+  const filteredComponentChoices = useMemo(() => {
+    const q = compSearch.trim().toLowerCase();
+    return availableIngredients
+      .filter((ing) => !blockedComponentIds.has(ing.id))
+      .filter((ing) => {
+        if (!q) return true;
+        return (
+          ing.name.toLowerCase().includes(q) ||
+          ing.category.toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 40);
+  }, [availableIngredients, blockedComponentIds, compSearch]);
+
   if (!open) return null;
+
+  const addComponent = (ing: Ingredient) => {
+    setComponents((prev) => {
+      const idx = prev.findIndex((c) => c.ingredient.id === ing.id);
+      if (idx >= 0) {
+        return prev.map((c, i) =>
+          i === idx
+            ? { ...c, quantity: roundMacro(c.quantity + (c.unit === 'g' ? 50 : 1)) }
+            : c
+        );
+      }
+      return [
+        ...prev,
+        {
+          ingredient: ing,
+          quantity: ing.defaultUnit === 'g' ? 100 : 1,
+          unit: ing.defaultUnit || 'g',
+        },
+      ];
+    });
+  };
 
   const num = (v: string) => {
     const n = Number(v);
@@ -512,6 +660,42 @@ export function IngredientFormModal({
     setSaving(true);
     setError(null);
     try {
+      if (itemKind === 'composite') {
+        if (components.length === 0) {
+          setError('Add at least one component ingredient to build this composite item.');
+          setSaving(false);
+          return;
+        }
+        if (compositeTotals.grams <= 0) {
+          setError('Component ingredient quantities must total more than 0 g.');
+          setSaving(false);
+          return;
+        }
+        const payload: IngredientPayload = {
+          name: name.trim(),
+          category,
+          defaultUnit: compositeUnit,
+          gramsPerUnit: Math.max(0.1, compGramsPerUnit),
+          servingLabel:
+            servingLabel.trim() || `1 ${compositeUnit} (${Math.max(0.1, compGramsPerUnit)} g)`,
+          barcode: cleanBarcode || null,
+          isComposite: true,
+          yieldServings: yieldVal,
+          instructions: instructions.trim(),
+          components: components.map((c) => ({
+            ingredientId: c.ingredient.id,
+            quantity: Math.max(0.01, Number(c.quantity) || 1),
+            unit: c.unit,
+          })),
+          isFavorite: showFavoriteToggle ? isFavorite : undefined,
+          isShared: true,
+          ...(canMarkGlobal ? { isGlobal } : {}),
+        };
+        await onSave(payload, editingIngredient?.id);
+        onClose();
+        return;
+      }
+
       const payload: IngredientPayload =
         inputMode === 'serving'
           ? {
@@ -527,6 +711,7 @@ export function IngredientFormModal({
               fat: num(fat),
               totalCarbs: num(totalCarbs),
               fiber: Math.min(num(totalCarbs), num(fiber)),
+              isComposite: false,
               isFavorite: showFavoriteToggle ? isFavorite : undefined,
               isShared: true,
               ...(canMarkGlobal ? { isGlobal } : {}),
@@ -544,6 +729,7 @@ export function IngredientFormModal({
               fatPer100g: num(fat),
               totalCarbsPer100g: num(totalCarbs),
               fiberPer100g: Math.min(num(totalCarbs), num(fiber)),
+              isComposite: false,
               isFavorite: showFavoriteToggle ? isFavorite : undefined,
               isShared: true,
               ...(canMarkGlobal ? { isGlobal } : {}),
@@ -584,93 +770,131 @@ export function IngredientFormModal({
           </div>
 
           <form onSubmit={handleSubmit} className="p-6 space-y-4">
-            {/* Scan / Lookup Methods */}
-            <div className="rounded-2xl bg-[#F6FAF7] border border-[#E2EBE4] p-3.5 space-y-3">
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setBarcodeOpen(true)}
-                  disabled={barcodeBusy || labelBusy}
-                  className="min-h-[42px] px-3 rounded-xl bg-white border border-[#D4E2D8] hover:border-[#15803D] text-xs font-semibold text-[#132A20] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  {barcodeBusy ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-[#15803D]" />
-                  ) : (
-                    <ScanBarcode className="w-4 h-4 text-[#15803D]" />
-                  )}
-                  <span>Scan Barcode</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => labelInputRef.current?.click()}
-                  disabled={labelBusy || barcodeBusy}
-                  className="min-h-[42px] px-3 rounded-xl bg-white border border-[#D4E2D8] hover:border-[#15803D] text-xs font-semibold text-[#132A20] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                >
-                  {labelBusy ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-[#15803D]" />
-                  ) : (
-                    <Camera className="w-4 h-4 text-[#15803D]" />
-                  )}
-                  <span>Read Label Photo</span>
-                </button>
-                <input
-                  ref={labelInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  className="hidden"
-                  onChange={(e) => handleLabelFileSelected(e.target.files?.[0])}
-                />
-              </div>
-
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={lookupQuery}
-                  onChange={(e) => setLookupQuery(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleLookupByName();
-                    }
-                  }}
-                  disabled={lookupBusy || barcodeBusy || labelBusy}
-                  placeholder="Or look up nutrition by food name..."
-                  className="flex-1 min-h-[40px] px-3 rounded-xl bg-white border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D] disabled:opacity-60"
-                />
-                <button
-                  type="button"
-                  onClick={handleLookupByName}
-                  disabled={lookupBusy || barcodeBusy || labelBusy || lookupQuery.trim().length < 2}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[#132A20] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  {lookupBusy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Sparkles className="w-3.5 h-3.5" />
-                  )}
-                  <span>{lookupBusy ? 'Looking Up' : 'Look Up'}</span>
-                </button>
-              </div>
-
-              {(lookupBusy || barcodeBusy || labelBusy) && (
-                <div className="rounded-xl bg-white border border-[#D4E2D8] px-3 py-2 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0 text-xs font-medium text-[#132A20]">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#15803D] shrink-0" />
-                    <span className="truncate">
-                      {activeLookupLabel || 'Looking up ingredient...'}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => cancelActiveLookup(true)}
-                    className="shrink-0 min-h-[28px] px-2.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[11px] font-semibold text-[#B91C1C] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                    <span>Cancel</span>
-                  </button>
-                </div>
-              )}
+            {/* Simple vs Composite toggle */}
+            <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F1F5F2] border border-[#E2EBE4]">
+              <button
+                type="button"
+                onClick={() => {
+                  setItemKind('simple');
+                  setError(null);
+                }}
+                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                  itemKind === 'simple'
+                    ? 'bg-white text-[#132A20] shadow-xs'
+                    : 'text-[#527062] hover:text-[#132A20]'
+                }`}
+              >
+                Single / Packaged Item
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  cancelActiveLookup(false);
+                  setItemKind('composite');
+                  setError(null);
+                }}
+                className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer ${
+                  itemKind === 'composite'
+                    ? 'bg-white text-[#132A20] shadow-xs'
+                    : 'text-[#527062] hover:text-[#132A20]'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5 text-[#15803D]" />
+                <span>Composite Recipe</span>
+              </button>
             </div>
+
+            {itemKind === 'simple' && (
+              <>
+                {/* Scan / Lookup Methods */}
+                <div className="rounded-2xl bg-[#F6FAF7] border border-[#E2EBE4] p-3.5 space-y-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setBarcodeOpen(true)}
+                      disabled={barcodeBusy || labelBusy}
+                      className="min-h-[42px] px-3 rounded-xl bg-white border border-[#D4E2D8] hover:border-[#15803D] text-xs font-semibold text-[#132A20] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                    >
+                      {barcodeBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-[#15803D]" />
+                      ) : (
+                        <ScanBarcode className="w-4 h-4 text-[#15803D]" />
+                      )}
+                      <span>Scan Barcode</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => labelInputRef.current?.click()}
+                      disabled={labelBusy || barcodeBusy}
+                      className="min-h-[42px] px-3 rounded-xl bg-white border border-[#D4E2D8] hover:border-[#15803D] text-xs font-semibold text-[#132A20] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                    >
+                      {labelBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-[#15803D]" />
+                      ) : (
+                        <Camera className="w-4 h-4 text-[#15803D]" />
+                      )}
+                      <span>Read Label Photo</span>
+                    </button>
+                    <input
+                      ref={labelInputRef}
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => handleLabelFileSelected(e.target.files?.[0])}
+                    />
+                  </div>
+
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={lookupQuery}
+                      onChange={(e) => setLookupQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleLookupByName();
+                        }
+                      }}
+                      disabled={lookupBusy || barcodeBusy || labelBusy}
+                      placeholder="Or look up nutrition by food name..."
+                      className="flex-1 min-h-[40px] px-3 rounded-xl bg-white border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D] disabled:opacity-60"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleLookupByName}
+                      disabled={lookupBusy || barcodeBusy || labelBusy || lookupQuery.trim().length < 2}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-[#132A20] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {lookupBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5" />
+                      )}
+                      <span>{lookupBusy ? 'Looking Up' : 'Look Up'}</span>
+                    </button>
+                  </div>
+
+                  {(lookupBusy || barcodeBusy || labelBusy) && (
+                    <div className="rounded-xl bg-white border border-[#D4E2D8] px-3 py-2 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0 text-xs font-medium text-[#132A20]">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-[#15803D] shrink-0" />
+                        <span className="truncate">
+                          {activeLookupLabel || 'Looking up ingredient...'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => cancelActiveLookup(true)}
+                        className="shrink-0 min-h-[28px] px-2.5 rounded-lg border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[11px] font-semibold text-[#B91C1C] inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Cancel</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
 
             {infoNote && (
               <div className="rounded-xl bg-[#EDF5EF] border border-[#A7D7B8] px-3.5 py-2.5 text-xs font-medium text-[#166534]">
@@ -688,7 +912,7 @@ export function IngredientFormModal({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-[#476355] mb-1">
-                  Food / Ingredient Name
+                  {itemKind === 'composite' ? 'Composite Ingredient Name' : 'Food / Ingredient Name'}
                 </label>
                 <input
                   type="text"
@@ -696,7 +920,11 @@ export function IngredientFormModal({
                   maxLength={90}
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g., Quest Protein Bar, Chicken Breast"
+                  placeholder={
+                    itemKind === 'composite'
+                      ? 'e.g., Pork & Cabbage Dumplings, Garlic Herb Butter'
+                      : 'e.g., Quest Protein Bar, Chicken Breast'
+                  }
                   className="w-full min-h-[42px] px-3.5 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-sm focus:outline-none focus:ring-2 focus:ring-[#15803D]"
                 />
               </div>
@@ -718,121 +946,357 @@ export function IngredientFormModal({
               </div>
             </div>
 
-            {/* Mode Toggle */}
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-1">
-              <span className="text-xs font-semibold text-[#476355]">
-                Enter nutrition values:
-              </span>
-              <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F1F5F2] border border-[#E2EBE4] w-full sm:w-auto">
-                <button
-                  type="button"
-                  onClick={() => switchInputMode('serving')}
-                  className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    inputMode === 'serving'
-                      ? 'bg-white text-[#132A20] shadow-xs'
-                      : 'text-[#527062]'
-                  }`}
-                >
-                  Per Serving
-                </button>
-                <button
-                  type="button"
-                  onClick={() => switchInputMode('per100g')}
-                  className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                    inputMode === 'per100g'
-                      ? 'bg-white text-[#132A20] shadow-xs'
-                      : 'text-[#527062]'
-                  }`}
-                >
-                  Per 100g
-                </button>
-              </div>
-            </div>
+            {itemKind === 'composite' ? (
+              <div className="space-y-4">
+                <div className="rounded-xl bg-[#EDF5EF] border border-[#CBE4D3] p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-[#166534]">
+                      Auto-calculated from {components.length} component{components.length === 1 ? '' : 's'}
+                    </span>
+                    <span className="font-mono text-[#132A20] font-semibold tabular-nums">
+                      Batch: {compositeTotals.grams} g
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
+                    <div className="bg-white rounded-lg px-2.5 py-1.5 border border-[#D4E2D7]">
+                      <div className="text-[10px] font-sans text-[#527062]">Per {compositeUnit} ({compGramsPerUnit}g)</div>
+                      <div className="font-bold text-[#15803D]">
+                        {roundMacro(compositeTotals.netCarbs / yieldVal)}g net
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-lg px-2.5 py-1.5 border border-[#D4E2D7]">
+                      <div className="text-[10px] font-sans text-[#527062]">Calories / {compositeUnit}</div>
+                      <div className="font-bold text-[#132A20]">
+                        {Math.round(compositeTotals.calories / yieldVal)} kcal
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-lg px-2.5 py-1.5 border border-[#D4E2D7]">
+                      <div className="text-[10px] font-sans text-[#527062]">Protein / {compositeUnit}</div>
+                      <div className="font-bold text-[#7C3AED]">
+                        {roundMacro(compositeTotals.protein / yieldVal)}g
+                      </div>
+                    </div>
+                    <div className="bg-white rounded-lg px-2.5 py-1.5 border border-[#D4E2D7]">
+                      <div className="text-[10px] font-sans text-[#527062]">Per 100g</div>
+                      <div className="font-bold text-[#132A20]">
+                        {roundMacro(compPer100g.caloriesPer100g)} kcal
+                      </div>
+                    </div>
+                  </div>
+                </div>
 
-            {/* Serving metadata */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-[#476355] mb-1">
-                  Serving Description
-                </label>
-                <input
-                  type="text"
-                  maxLength={80}
-                  value={servingLabel}
-                  onChange={(e) => setServingLabel(e.target.value)}
-                  onBlur={handleServingLabelBlur}
-                  placeholder="e.g., 1 bar (45 g)"
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D]"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#476355] mb-1">
-                  Default Unit
-                </label>
-                <select
-                  value={defaultUnit}
-                  onChange={(e) => setDefaultUnit(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D]"
-                >
-                  {UNITS.map((u) => (
-                    <option key={u.value} value={u.value}>
-                      {u.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-[#476355] mb-1">
-                  {inputMode === 'serving' ? 'Grams per Serving' : 'Grams per Unit'}
-                </label>
-                <input
-                  type="number"
-                  min={0.1}
-                  step="any"
-                  value={gramsPerUnit}
-                  onChange={(e) => setGramsPerUnit(e.target.value)}
-                  className="w-full min-h-[40px] px-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#15803D]"
-                />
-              </div>
-            </div>
+                {/* Yield & Unit */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      Batch Yield
+                    </label>
+                    <input
+                      type="number"
+                      min={0.5}
+                      max={200}
+                      step="any"
+                      value={yieldServings}
+                      onChange={(e) => setYieldServings(e.target.value)}
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      Yield Unit
+                    </label>
+                    <select
+                      value={compositeUnit}
+                      onChange={(e) =>
+                        setCompositeUnit(e.target.value === 'piece' ? 'piece' : 'serving')
+                      }
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                    >
+                      <option value="serving">serving</option>
+                      <option value="piece">piece (e.g., dumpling)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      Serving Label (optional)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={servingLabel}
+                      onChange={(e) => setServingLabel(e.target.value)}
+                      placeholder={`1 ${compositeUnit} (${compGramsPerUnit || 0} g)`}
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                    />
+                  </div>
+                </div>
 
-            {/* Macros Grid */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-              {[
-                { label: 'Calories', val: calories, set: setCalories, unit: 'kcal' },
-                { label: 'Protein', val: protein, set: setProtein, unit: 'g' },
-                { label: 'Fat', val: fat, set: setFat, unit: 'g' },
-                { label: 'Total Carbs', val: totalCarbs, set: setTotalCarbs, unit: 'g' },
-                { label: 'Fiber', val: fiber, set: setFiber, unit: 'g' },
-              ].map((field) => (
-                <div key={field.label}>
-                  <label className="block text-[11px] font-semibold text-[#476355] mb-1">
-                    {field.label} ({field.unit})
+                {/* Selected Components */}
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold text-[#476355]">
+                    Component Ingredients ({components.length})
+                  </div>
+                  {components.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#D4E2D7] bg-[#F6FAF7] p-4 text-center text-xs text-[#527062]">
+                      Search and add ingredients below to build this composite recipe.
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-[#EDF5EF] border border-[#E2EBE4] rounded-xl bg-white px-3">
+                      {components.map((comp, idx) => {
+                        const m = computeIngredientMacros(comp.ingredient, comp.quantity, comp.unit);
+                        return (
+                          <div
+                            key={`${comp.ingredient.id}-${idx}`}
+                            className="py-2.5 flex flex-wrap items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span className="text-xs font-semibold text-[#132A20] truncate">
+                                  {comp.ingredient.name}
+                                </span>
+                                {comp.ingredient.isComposite && (
+                                  <span className="px-1.5 py-0.5 rounded bg-[#EDF5EF] text-[#15803D] text-[10px] font-semibold shrink-0">
+                                    Composite
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] font-mono text-[#527062] tabular-nums">
+                                {m.netCarbs}g net · {m.protein}g P · {m.calories} kcal ({m.grams}g)
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="number"
+                                min={0.01}
+                                step="any"
+                                value={comp.quantity}
+                                onChange={(e) => {
+                                  const val = Number(e.target.value) || 0;
+                                  setComponents((prev) =>
+                                    prev.map((row, i) =>
+                                      i === idx ? { ...row, quantity: val } : row
+                                    )
+                                  );
+                                }}
+                                className="w-18 min-h-[34px] px-2 rounded-lg border border-[#D4E2D7] text-xs font-mono tabular-nums"
+                              />
+                              <select
+                                value={comp.unit}
+                                onChange={(e) => {
+                                  const unit = e.target.value;
+                                  setComponents((prev) =>
+                                    prev.map((row, i) => (i === idx ? { ...row, unit } : row))
+                                  );
+                                }}
+                                className="min-h-[34px] px-1.5 rounded-lg border border-[#D4E2D7] bg-white text-xs"
+                              >
+                                {UNITS.map((u) => (
+                                  <option key={u.value} value={u.value}>
+                                    {u.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setComponents((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                aria-label={`Remove ${comp.ingredient.name}`}
+                                className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center text-[#6B8779] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Add Component Picker */}
+                <div className="rounded-2xl bg-[#F6FAF7] border border-[#E2EBE4] p-3 space-y-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-[#6B8779] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={compSearch}
+                      onChange={(e) => setCompSearch(e.target.value)}
+                      placeholder="Search shared ingredients to add..."
+                      className="w-full min-h-[38px] pl-8 pr-3 rounded-xl bg-white border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                    />
+                  </div>
+                  <div className="max-h-44 overflow-y-auto divide-y divide-[#EDF5EF] rounded-xl bg-white border border-[#E2EBE4]">
+                    {filteredComponentChoices.length === 0 ? (
+                      <div className="p-3 text-center text-xs text-[#527062]">
+                        {availableIngredients.length === 0
+                          ? 'No ingredients available yet.'
+                          : 'No matching ingredients found.'}
+                      </div>
+                    ) : (
+                      filteredComponentChoices.map((ing) => (
+                        <button
+                          key={ing.id}
+                          type="button"
+                          onClick={() => addComponent(ing)}
+                          className="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-[#F6FAF7] cursor-pointer"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-semibold text-[#132A20] truncate">
+                                {ing.name}
+                              </span>
+                              {ing.isComposite && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#EDF5EF] text-[#15803D] text-[10px] font-semibold shrink-0">
+                                  Composite
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-[#527062] font-mono">
+                              {ing.category} · {roundMacro(Math.max(0, ing.totalCarbsPer100g - ing.fiberPer100g))}g net / 100g
+                            </span>
+                          </div>
+                          <Plus className="w-4 h-4 text-[#15803D] shrink-0" />
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+
+                {/* Optional Preparation Instructions */}
+                <div>
+                  <label className="block text-xs font-semibold text-[#476355] mb-1">
+                    Preparation Instructions (optional)
                   </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.1"
-                    value={field.val}
-                    onChange={(e) => field.set(e.target.value)}
-                    className="w-full min-h-[40px] px-2.5 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                  <textarea
+                    rows={3}
+                    maxLength={4000}
+                    value={instructions}
+                    onChange={(e) => setInstructions(e.target.value)}
+                    placeholder="e.g., Mix filling, scoop 1 tbsp into each wrapper, fold and pan-fry 4 minutes..."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D]"
                   />
                 </div>
-              ))}
-            </div>
+              </div>
+            ) : (
+              <>
+                {/* Mode Toggle */}
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-1">
+                  <span className="text-xs font-semibold text-[#476355]">
+                    Enter nutrition values:
+                  </span>
+                  <div className="grid grid-cols-2 p-1 rounded-xl bg-[#F1F5F2] border border-[#E2EBE4] w-full sm:w-auto">
+                    <button
+                      type="button"
+                      onClick={() => switchInputMode('serving')}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        inputMode === 'serving'
+                          ? 'bg-white text-[#132A20] shadow-xs'
+                          : 'text-[#527062]'
+                      }`}
+                    >
+                      Per Serving
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => switchInputMode('per100g')}
+                      className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                        inputMode === 'per100g'
+                          ? 'bg-white text-[#132A20] shadow-xs'
+                          : 'text-[#527062]'
+                      }`}
+                    >
+                      Per 100g
+                    </button>
+                  </div>
+                </div>
 
-            {/* Live Net Carbs + Conversion Summary */}
-            <div className="rounded-xl bg-[#EDF5EF] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-              <div className="font-semibold text-[#166534]">
-                Net Carbs ({inputMode === 'serving' ? 'per serving' : 'per 100g'}):{' '}
-                <span className="font-mono text-sm">{netCarbsPreview}g</span>
-              </div>
-              <div className="text-[#476355] font-mono text-[11px]">
-                {inputMode === 'serving' && 'caloriesPer100g' in secondaryPreview
-                  ? `≈ ${roundMacro(secondaryPreview.caloriesPer100g)} kcal · ${roundMacro(secondaryPreview.proteinPer100g)}g P per 100g`
-                  : `≈ ${roundMacro((secondaryPreview as { calories: number }).calories)} kcal · ${roundMacro((secondaryPreview as { protein: number }).protein)}g P per ${gramsVal}g`}
-              </div>
-            </div>
+                {/* Serving metadata */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      Serving Description
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={80}
+                      value={servingLabel}
+                      onChange={(e) => setServingLabel(e.target.value)}
+                      onBlur={handleServingLabelBlur}
+                      placeholder="e.g., 1 bar (45 g)"
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      Default Unit
+                    </label>
+                    <select
+                      value={defaultUnit}
+                      onChange={(e) => setDefaultUnit(e.target.value)}
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-xs focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                    >
+                      {UNITS.map((u) => (
+                        <option key={u.value} value={u.value}>
+                          {u.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-[#476355] mb-1">
+                      {inputMode === 'serving' ? 'Grams per Serving' : 'Grams per Unit'}
+                    </label>
+                    <input
+                      type="number"
+                      min={0.1}
+                      step="any"
+                      value={gramsPerUnit}
+                      onChange={(e) => setGramsPerUnit(e.target.value)}
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-xs font-mono focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                    />
+                  </div>
+                </div>
+
+                {/* Macros Grid */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                  {[
+                    { label: 'Calories', val: calories, set: setCalories, unit: 'kcal' },
+                    { label: 'Protein', val: protein, set: setProtein, unit: 'g' },
+                    { label: 'Fat', val: fat, set: setFat, unit: 'g' },
+                    { label: 'Total Carbs', val: totalCarbs, set: setTotalCarbs, unit: 'g' },
+                    { label: 'Fiber', val: fiber, set: setFiber, unit: 'g' },
+                  ].map((field) => (
+                    <div key={field.label}>
+                      <label className="block text-[11px] font-semibold text-[#476355] mb-1">
+                        {field.label} ({field.unit})
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.1"
+                        value={field.val}
+                        onChange={(e) => field.set(e.target.value)}
+                        className="w-full min-h-[40px] px-2.5 rounded-xl bg-[#F6FAF7] border border-[#D4E2D8] text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                {/* Live Net Carbs + Conversion Summary */}
+                <div className="rounded-xl bg-[#EDF5EF] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="font-semibold text-[#166534]">
+                    Net Carbs ({inputMode === 'serving' ? 'per serving' : 'per 100g'}):{' '}
+                    <span className="font-mono text-sm">{netCarbsPreview}g</span>
+                  </div>
+                  <div className="text-[#476355] font-mono text-[11px]">
+                    {inputMode === 'serving' && 'caloriesPer100g' in secondaryPreview
+                      ? `≈ ${roundMacro(secondaryPreview.caloriesPer100g)} kcal · ${roundMacro(secondaryPreview.proteinPer100g)}g P per 100g`
+                      : `≈ ${roundMacro((secondaryPreview as { calories: number }).calories)} kcal · ${roundMacro((secondaryPreview as { protein: number }).protein)}g P per ${gramsVal}g`}
+                  </div>
+                </div>
+              </>
+            )}
 
             {/* Barcode + Favorite Toggle */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">

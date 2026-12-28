@@ -1,17 +1,23 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
   ChefHat,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Edit3,
   Globe,
+  ImagePlus,
+  Layers,
+  Loader2,
   Lock,
   Plus,
   ScanBarcode,
   Star,
   Trash2,
   UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import type {
   Ingredient,
@@ -21,6 +27,7 @@ import type {
   NutritionLabelResult,
 } from '../types.ts';
 import { computeIngredientMacros, roundMacro, sumMacros } from '../lib/macros.ts';
+import { compressImageToDataUrl } from '../lib/imageUtils.ts';
 import { IngredientFormModal } from './IngredientFormModal.tsx';
 import {
   PaginationControls,
@@ -61,6 +68,8 @@ interface MealsViewProps {
     id?: number;
     name: string;
     description: string;
+    instructions?: string;
+    imagePath?: string | null;
     category: string;
     servings: number;
     isShared: boolean;
@@ -110,6 +119,13 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [editingId, setEditingId] = useState<number | undefined>(undefined);
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
+  const [instructions, setInstructions] = useState('');
+  const [imagePath, setImagePath] = useState<string | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [failedImages, setFailedImages] = useState<Record<number, boolean>>({});
+  const [expandedInstructions, setExpandedInstructions] = useState<Record<number, boolean>>({});
+  const mealPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [category, setCategory] = useState<string>('Lunch');
   const [servings, setServings] = useState<string>('1');
   const [isShared, setIsShared] = useState(false);
@@ -131,9 +147,9 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
-  // Unified Ingredient modal (supports barcode scan, nutrition label scan, name lookup)
+  // Unified Ingredient modal (supports barcode scan, nutrition label scan, name lookup, composite recipes)
   const [ingModalOpen, setIngModalOpen] = useState(false);
-  const [ingModalMode, setIngModalMode] = useState<'barcode' | 'label' | null>(null);
+  const [ingModalMode, setIngModalMode] = useState<'barcode' | 'label' | 'composite' | null>(null);
   const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
   const [pantryError, setPantryError] = useState<string | null>(null);
   const [deletingIngId, setDeletingIngId] = useState<number | null>(null);
@@ -249,6 +265,9 @@ export const MealsView: React.FC<MealsViewProps> = ({
     setEditingId(undefined);
     setName('');
     setDescription('');
+    setInstructions('');
+    setImagePath(null);
+    setPhotoError(null);
     setCategory('Lunch');
     setServings('1');
     setIsShared(false);
@@ -261,6 +280,9 @@ export const MealsView: React.FC<MealsViewProps> = ({
     setEditingId(meal.id);
     setName(meal.name);
     setDescription(meal.description);
+    setInstructions(meal.instructions ?? '');
+    setImagePath(meal.imagePath ?? null);
+    setPhotoError(null);
     setCategory(meal.category);
     setServings(String(meal.servings));
     setIsShared(meal.isShared);
@@ -274,6 +296,25 @@ export const MealsView: React.FC<MealsViewProps> = ({
     setItems(mapped);
     setError(null);
     setBuilderOpen(true);
+  };
+
+  const handleMealPhotoSelected = async (file: File | undefined) => {
+    if (!file) return;
+    setPhotoBusy(true);
+    setPhotoError(null);
+    try {
+      const dataUrl = await compressImageToDataUrl(file, {
+        maxDimension: 960,
+        quality: 0.82,
+        maxBytes: 2 * 1024 * 1024,
+      });
+      setImagePath(dataUrl);
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : 'Could not process photo.');
+    } finally {
+      setPhotoBusy(false);
+      if (mealPhotoInputRef.current) mealPhotoInputRef.current.value = '';
+    }
   };
 
   const addIngredientToDraft = (ing: Ingredient) => {
@@ -314,6 +355,8 @@ export const MealsView: React.FC<MealsViewProps> = ({
         id: editingId,
         name: name.trim(),
         description: description.trim(),
+        instructions: instructions.trim(),
+        imagePath,
         category,
         servings: Math.max(0.5, Number(servings) || 1),
         isShared: allowCommunitySharing ? isShared : false,
@@ -474,6 +517,83 @@ export const MealsView: React.FC<MealsViewProps> = ({
                   className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4E2D7] text-sm"
                 />
               </div>
+
+              <div className="sm:col-span-2 space-y-2">
+                <label className="block text-xs font-semibold text-[#476355]">
+                  Meal Photo (optional)
+                </label>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3 p-3 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4]">
+                  {imagePath ? (
+                    <div className="relative w-full sm:w-36 aspect-video rounded-lg overflow-hidden border border-[#D4E2D7] bg-white shrink-0">
+                      <img
+                        src={imagePath}
+                        alt={name || 'Meal preview'}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  ) : (
+                    <div className="w-full sm:w-36 aspect-video rounded-lg border border-dashed border-[#D4E2D7] bg-white flex flex-col items-center justify-center text-[#6B8779] shrink-0">
+                      <ImagePlus className="w-5 h-5 mb-1" />
+                      <span className="text-[11px]">No photo yet</span>
+                    </div>
+                  )}
+                  <div className="flex flex-col gap-2 min-w-0">
+                    <p className="text-xs text-[#527062]">
+                      Upload or take a JPEG, PNG, or WebP photo. It will be resized automatically.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={photoBusy}
+                        onClick={() => mealPhotoInputRef.current?.click()}
+                        className="min-h-[38px] px-3.5 rounded-xl bg-white border border-[#D4E2D7] hover:border-[#15803D] text-xs font-semibold text-[#132A20] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        {photoBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin text-[#15803D]" />
+                        ) : (
+                          <Camera className="w-3.5 h-3.5 text-[#15803D]" />
+                        )}
+                        <span>{imagePath ? 'Change Photo' : 'Add Photo'}</span>
+                      </button>
+                      {imagePath && (
+                        <button
+                          type="button"
+                          onClick={() => setImagePath(null)}
+                          className="min-h-[38px] px-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-xs font-semibold text-[#B91C1C] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                      <input
+                        ref={mealPhotoInputRef}
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        className="hidden"
+                        onChange={(e) => handleMealPhotoSelected(e.target.files?.[0])}
+                      />
+                    </div>
+                    {photoError && (
+                      <p className="text-xs font-medium text-[#DC2626]">{photoError}</p>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="sm:col-span-2">
+                <label className="block text-xs font-semibold text-[#476355] mb-1">
+                  Cooking / Preparation Instructions (optional)
+                </label>
+                <textarea
+                  rows={4}
+                  maxLength={4000}
+                  placeholder="1. Prep ingredients...&#10;2. Sear dumplings in sesame oil for 3–4 minutes...&#10;3. Serve warm with dipping sauce."
+                  value={instructions}
+                  onChange={(e) => setInstructions(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#D4E2D7] text-sm focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                />
+              </div>
             </div>
 
             {allowCommunitySharing && (
@@ -510,12 +630,26 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     return (
                       <div key={`${it.ingredient.id}-${idx}`} className="py-3 flex flex-wrap items-center justify-between gap-3">
                         <div className="min-w-0 flex-1">
-                          <p className="text-sm font-semibold text-[#132A20]">
-                            {it.ingredient.name}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="text-sm font-semibold text-[#132A20]">
+                              {it.ingredient.name}
+                            </p>
+                            {it.ingredient.isComposite && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#EDF5EF] text-[#15803D] text-[10px] font-semibold">
+                                Composite
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs font-mono text-[#527062] tabular-nums">
                             {m.netCarbs}g net carbs · {m.protein}g P · {m.fat}g F · {m.calories} kcal ({m.grams}g)
                           </p>
+                          {it.ingredient.isComposite &&
+                            it.ingredient.components &&
+                            it.ingredient.components.length > 0 && (
+                              <p className="text-[11px] text-[#6B8779] truncate">
+                                Made from: {it.ingredient.components.map((c) => c.name).join(', ')}
+                              </p>
+                            )}
                         </div>
 
                         <div className="flex items-center gap-2">
@@ -618,6 +752,19 @@ export const MealsView: React.FC<MealsViewProps> = ({
                 >
                   <Camera className="w-3.5 h-3.5" />
                   <span>Label</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingIng(null);
+                    setIngModalMode('composite');
+                    setIngModalOpen(true);
+                  }}
+                  title="Combine ingredients into a composite item (e.g., dumplings)"
+                  className="min-h-[36px] px-2.5 rounded-lg border border-[#A7D7B8] bg-white hover:bg-[#EDF5EF] text-[#15803D] text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Layers className="w-3.5 h-3.5" />
+                  <span>Composite</span>
                 </button>
                 <button
                   type="button"
@@ -736,9 +883,16 @@ export const MealsView: React.FC<MealsViewProps> = ({
                         onClick={() => addIngredientToDraft(ing)}
                         className="min-w-0 flex-1 text-left cursor-pointer"
                       >
-                        <p className="text-sm font-semibold text-[#132A20] truncate">
-                          {ing.name}
-                        </p>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <p className="text-sm font-semibold text-[#132A20] truncate">
+                            {ing.name}
+                          </p>
+                          {ing.isComposite && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#EDF5EF] text-[#15803D] text-[10px] font-semibold shrink-0">
+                              Composite
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-[#527062] font-mono tabular-nums truncate">
                           {ing.category} · {net100}g net / 100g · {Math.round(ing.caloriesPer100g)} kcal
                           <span className="font-sans text-[#6B8779]">
@@ -828,6 +982,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
           editingIngredient={editingIng}
           canMarkGlobal={canManageAll}
           initialMode={ingModalMode}
+          availableIngredients={ingredients}
           onSave={handleSaveAndUseIngredient}
           onLookupIngredient={onLookupIngredient}
           onLookupBarcode={onLookupBarcode}
@@ -925,12 +1080,27 @@ export const MealsView: React.FC<MealsViewProps> = ({
               {paginatedMeals.items.map((meal) => {
                 const perServingNet = roundMacro(meal.totalNetCarbs / Math.max(0.5, meal.servings));
                 const perServingCal = Math.round(meal.totalCalories / Math.max(0.5, meal.servings));
+                const hasImg = Boolean(meal.imagePath && !failedImages[meal.id]);
+                const hasInstructions = Boolean(meal.instructions && meal.instructions.trim());
+                const instructionsOpen = Boolean(expandedInstructions[meal.id]);
                 return (
                   <div
                     key={meal.id}
-                    className="bg-white rounded-2xl border border-[#E2EBE4] p-5 flex flex-col justify-between gap-4"
+                    className="bg-white rounded-2xl border border-[#E2EBE4] overflow-hidden flex flex-col justify-between"
                   >
                 <div>
+                  {hasImg && (
+                    <div className="aspect-video bg-[#EDF5EF] overflow-hidden border-b border-[#EDF5EF]">
+                      <img
+                        src={meal.imagePath!}
+                        alt={meal.name}
+                        referrerPolicy="no-referrer"
+                        onError={() => setFailedImages((prev) => ({ ...prev, [meal.id]: true }))}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+                  <div className="p-5 pb-3">
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <h3 className="font-display text-lg font-bold text-[#132A20]">
@@ -974,12 +1144,46 @@ export const MealsView: React.FC<MealsViewProps> = ({
 
                   {meal.items.length > 0 && (
                     <p className="mt-2 text-xs text-[#6B8779]">
-                      {meal.items.map((it) => `${it.name} (${it.quantity} ${it.unit})`).join(' · ')}
+                      {meal.items
+                        .map((it) =>
+                          it.isComposite
+                            ? `${it.name} [${it.quantity} ${it.unit}, composite]`
+                            : `${it.name} (${it.quantity} ${it.unit})`
+                        )
+                        .join(' · ')}
                     </p>
                   )}
+
+                  {hasInstructions && (
+                    <div className="mt-3">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedInstructions((prev) => ({
+                            ...prev,
+                            [meal.id]: !prev[meal.id],
+                          }))
+                        }
+                        className="text-xs font-semibold text-[#15803D] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        {instructionsOpen ? (
+                          <ChevronUp className="w-3.5 h-3.5" />
+                        ) : (
+                          <ChevronDown className="w-3.5 h-3.5" />
+                        )}
+                        <span>{instructionsOpen ? 'Hide Instructions' : 'View Instructions'}</span>
+                      </button>
+                      {instructionsOpen && (
+                        <div className="mt-2 p-3 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] text-xs text-[#132A20] whitespace-pre-wrap leading-relaxed">
+                          {meal.instructions}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#EDF5EF]">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-[#EDF5EF]">
                   <button
                     type="button"
                     onClick={() => onLogMealToday(meal)}

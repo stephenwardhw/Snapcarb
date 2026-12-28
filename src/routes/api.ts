@@ -2,10 +2,11 @@ import { Router } from 'express';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { and, asc, desc, eq, gte, ilike, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, ilike, inArray, or, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
   dailyLogs,
+  ingredientComponents,
   ingredients,
   macroGoals,
   mealIngredients,
@@ -498,6 +499,437 @@ async function fetchUserFavoriteIds(userId: number): Promise<Set<number>> {
   }
 }
 
+interface ComponentInput {
+  ingredientId: number;
+  quantity: number;
+  unit: string;
+}
+
+function roundPrecise(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function validateMealImagePath(raw: unknown): string | null {
+  if (raw === null || raw === '') return null;
+  if (typeof raw !== 'string') {
+    throw new Error('Invalid meal photo format.');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Allow existing local bundled/public assets without traversal
+  if (
+    (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/assets/')) &&
+    !trimmed.includes('..') &&
+    trimmed.length <= 300
+  ) {
+    return trimmed;
+  }
+
+  // Allow validated raster image data URLs (no SVG/HTML)
+  const dataMatch = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(trimmed);
+  if (dataMatch) {
+    const decodedBytes = Buffer.from(dataMatch[2], 'base64').byteLength;
+    if (decodedBytes < 16) {
+      throw new Error('Meal photo data is empty or corrupted.');
+    }
+    if (decodedBytes > 2.5 * 1024 * 1024) {
+      throw new Error('Meal photo must be under 2.5 MB.');
+    }
+    return trimmed;
+  }
+
+  throw new Error('Upload a valid JPEG, PNG, or WebP meal photo.');
+}
+
+export async function fetchIngredientComponentsMap(parentIds: number[]) {
+  const uniqueIds = [...new Set(parentIds.filter((n) => Number.isInteger(n) && n > 0))];
+  const map = new Map<
+    number,
+    Array<{
+      id: number;
+      componentIngredientId: number;
+      name: string;
+      category: string;
+      isComposite: boolean;
+      quantity: number;
+      unit: string;
+      grams: number;
+      macros: {
+        grams: number;
+        calories: number;
+        protein: number;
+        fat: number;
+        totalCarbs: number;
+        fiber: number;
+        netCarbs: number;
+      };
+    }>
+  >();
+  if (uniqueIds.length === 0) return map;
+
+  const runQuery = () =>
+    db
+      .select({
+        id: ingredientComponents.id,
+        parentIngredientId: ingredientComponents.parentIngredientId,
+        componentIngredientId: ingredientComponents.componentIngredientId,
+        quantity: ingredientComponents.quantity,
+        unit: ingredientComponents.unit,
+        grams: ingredientComponents.grams,
+        name: ingredients.name,
+        category: ingredients.category,
+        isComposite: ingredients.isComposite,
+        defaultUnit: ingredients.defaultUnit,
+        gramsPerUnit: ingredients.gramsPerUnit,
+        caloriesPer100g: ingredients.caloriesPer100g,
+        proteinPer100g: ingredients.proteinPer100g,
+        fatPer100g: ingredients.fatPer100g,
+        totalCarbsPer100g: ingredients.totalCarbsPer100g,
+        fiberPer100g: ingredients.fiberPer100g,
+      })
+      .from(ingredientComponents)
+      .innerJoin(ingredients, eq(ingredientComponents.componentIngredientId, ingredients.id))
+      .where(inArray(ingredientComponents.parentIngredientId, uniqueIds));
+
+  let rows;
+  try {
+    rows = await runQuery();
+  } catch (err) {
+    if (isPermissionDeniedError(err) && (await tryGrantAppUserPrivileges())) {
+      rows = await runQuery();
+    } else {
+      throw err;
+    }
+  }
+
+  for (const row of rows) {
+    const macros = computeIngredientMacros(
+      {
+        id: row.componentIngredientId,
+        name: row.name,
+        category: row.category,
+        defaultUnit: row.defaultUnit,
+        gramsPerUnit: row.gramsPerUnit,
+        caloriesPer100g: row.caloriesPer100g,
+        proteinPer100g: row.proteinPer100g,
+        fatPer100g: row.fatPer100g,
+        totalCarbsPer100g: row.totalCarbsPer100g,
+        fiberPer100g: row.fiberPer100g,
+      },
+      row.quantity,
+      row.unit
+    );
+    const list = map.get(row.parentIngredientId) ?? [];
+    list.push({
+      id: row.id,
+      componentIngredientId: row.componentIngredientId,
+      name: row.name,
+      category: row.category,
+      isComposite: Boolean(row.isComposite),
+      quantity: row.quantity,
+      unit: row.unit,
+      grams: macros.grams,
+      macros,
+    });
+    map.set(row.parentIngredientId, list);
+  }
+  return map;
+}
+
+async function wouldCreateCompositeCycle(
+  parentId: number,
+  proposedComponentIds: number[]
+): Promise<boolean> {
+  if (proposedComponentIds.includes(parentId)) return true;
+
+  const visited = new Set<number>();
+  let frontier = [...new Set(proposedComponentIds)];
+  let depth = 0;
+
+  while (frontier.length > 0 && depth < 25) {
+    depth += 1;
+    const toCheck = frontier.filter((id) => !visited.has(id));
+    if (toCheck.length === 0) break;
+    for (const id of toCheck) visited.add(id);
+
+    const children = await db
+      .select({
+        componentIngredientId: ingredientComponents.componentIngredientId,
+      })
+      .from(ingredientComponents)
+      .where(inArray(ingredientComponents.parentIngredientId, toCheck));
+
+    const nextFrontier: number[] = [];
+    for (const child of children) {
+      if (child.componentIngredientId === parentId) {
+        return true;
+      }
+      if (!visited.has(child.componentIngredientId)) {
+        nextFrontier.push(child.componentIngredientId);
+      }
+    }
+    frontier = nextFrontier;
+  }
+
+  return false;
+}
+
+async function resolveCompositeIngredientData(
+  userId: number,
+  rawBody: Record<string, unknown>,
+  editingParentId?: number
+) {
+  const name = String(rawBody?.name ?? '').trim().slice(0, 90);
+  if (!name) {
+    throw new Error('Ingredient name is required.');
+  }
+  const category = String(rawBody?.category ?? 'Packaged / Quick').trim().slice(0, 40) || 'Packaged / Quick';
+  const rawUnit = String(rawBody?.defaultUnit ?? '').trim().toLowerCase();
+  const defaultUnit = rawUnit === 'piece' ? 'piece' : 'serving';
+  const rawBarcode = String(rawBody?.barcode ?? '').trim();
+  if (rawBarcode && !/^\d{8,14}$/.test(rawBarcode)) {
+    throw new Error('Barcode must be an 8 to 14 digit UPC/EAN number.');
+  }
+  const barcode = rawBarcode || null;
+  const yieldServings = Math.max(0.5, Math.min(200, roundMacro(Number(rawBody?.yieldServings) || 1)));
+  const instructions = String(rawBody?.instructions ?? '').trim().slice(0, 4000);
+
+  const rawComponents = rawBody?.components;
+  if (!Array.isArray(rawComponents) || rawComponents.length === 0) {
+    throw new Error('Add at least one component ingredient to create a composite ingredient.');
+  }
+  if (rawComponents.length > 50) {
+    throw new Error('A composite ingredient can have up to 50 components.');
+  }
+
+  const normalizedInputs: ComponentInput[] = rawComponents.map((raw) => {
+    const item = raw as Record<string, unknown>;
+    const ingredientId = Number(item?.ingredientId);
+    if (!Number.isInteger(ingredientId) || ingredientId <= 0) {
+      throw new Error('Invalid component ingredient selection.');
+    }
+    const quantity = Number(item?.quantity);
+    if (!Number.isFinite(quantity) || quantity <= 0) {
+      throw new Error('Component quantities must be greater than 0.');
+    }
+    const rawCompUnit = String(item?.unit ?? 'g').trim().toLowerCase();
+    const unit = ALLOWED_INGREDIENT_UNITS.has(rawCompUnit) ? rawCompUnit : 'g';
+    return { ingredientId, quantity: Math.min(50000, roundPrecise(quantity)), unit };
+  });
+
+  const componentIds = [...new Set(normalizedInputs.map((c) => c.ingredientId))];
+  if (editingParentId && (await wouldCreateCompositeCycle(editingParentId, componentIds))) {
+    throw new Error('A composite ingredient cannot include itself directly or indirectly.');
+  }
+
+  const dbIngs = await db
+    .select()
+    .from(ingredients)
+    .where(
+      and(
+        inArray(ingredients.id, componentIds),
+        or(
+          eq(ingredients.isShared, true),
+          eq(ingredients.isGlobal, true),
+          eq(ingredients.createdByUserId, userId)
+        )
+      )
+    );
+
+  const ingMap = new Map(dbIngs.map((i) => [i.id, i]));
+  const computedComponents = normalizedInputs.map((input) => {
+    const ing = ingMap.get(input.ingredientId);
+    if (!ing) {
+      throw new Error('One or more selected component ingredients were not found.');
+    }
+    const macros = computeIngredientMacros(ing, input.quantity, input.unit);
+    return {
+      componentIngredientId: ing.id,
+      quantity: input.quantity,
+      unit: input.unit,
+      grams: macros.grams,
+      macros,
+    };
+  });
+
+  const totals = sumMacros(computedComponents.map((c) => c.macros));
+  if (totals.grams <= 0) {
+    throw new Error('Total weight of component ingredients must be greater than 0 grams.');
+  }
+
+  const factor = 100 / totals.grams;
+  const caloriesPer100g = roundPrecise(Math.max(0, totals.calories * factor));
+  const proteinPer100g = roundPrecise(Math.max(0, totals.protein * factor));
+  const fatPer100g = roundPrecise(Math.max(0, totals.fat * factor));
+  const totalCarbsPer100g = roundPrecise(Math.max(0, totals.totalCarbs * factor));
+  const fiberPer100g = roundPrecise(
+    Math.max(0, Math.min(totalCarbsPer100g, totals.fiber * factor))
+  );
+  const gramsPerUnit = Math.max(0.1, roundMacro(totals.grams / yieldServings));
+  const rawServingLabel = String(rawBody?.servingLabel ?? '').trim().slice(0, 80);
+  const servingLabel = rawServingLabel || `1 ${defaultUnit} (${gramsPerUnit} g)`;
+
+  return {
+    fields: {
+      name,
+      category,
+      defaultUnit,
+      gramsPerUnit,
+      servingLabel,
+      barcode,
+      caloriesPer100g,
+      proteinPer100g,
+      fatPer100g,
+      totalCarbsPer100g,
+      fiberPer100g,
+      isComposite: true,
+      yieldServings,
+      instructions,
+    },
+    computedComponents,
+  };
+}
+
+async function recalculateDependentCompositesAndMeals(changedIngredientId: number): Promise<void> {
+  const affectedIds = new Set<number>([changedIngredientId]);
+  let queue: number[] = [changedIngredientId];
+  let iterations = 0;
+
+  while (queue.length > 0 && iterations < 100) {
+    iterations += 1;
+    const parentLinks = await db
+      .select({ parentIngredientId: ingredientComponents.parentIngredientId })
+      .from(ingredientComponents)
+      .where(inArray(ingredientComponents.componentIngredientId, queue));
+
+    const parentIds = [...new Set(parentLinks.map((l) => l.parentIngredientId))].filter(
+      (id) => !affectedIds.has(id)
+    );
+    if (parentIds.length === 0) break;
+
+    const parentRows = await db
+      .select({
+        id: ingredients.id,
+        defaultUnit: ingredients.defaultUnit,
+        yieldServings: ingredients.yieldServings,
+      })
+      .from(ingredients)
+      .where(inArray(ingredients.id, parentIds));
+    const parentMap = new Map(parentRows.map((p) => [p.id, p]));
+
+    const compMap = await fetchIngredientComponentsMap(parentIds);
+    const updatedParents: number[] = [];
+
+    for (const parentId of parentIds) {
+      const parent = parentMap.get(parentId);
+      const comps = compMap.get(parentId) ?? [];
+      if (!parent || comps.length === 0) continue;
+
+      const totals = sumMacros(comps.map((c) => c.macros));
+      if (totals.grams <= 0) continue;
+
+      const factor = 100 / totals.grams;
+      const caloriesPer100g = roundPrecise(Math.max(0, totals.calories * factor));
+      const proteinPer100g = roundPrecise(Math.max(0, totals.protein * factor));
+      const fatPer100g = roundPrecise(Math.max(0, totals.fat * factor));
+      const totalCarbsPer100g = roundPrecise(Math.max(0, totals.totalCarbs * factor));
+      const fiberPer100g = roundPrecise(
+        Math.max(0, Math.min(totalCarbsPer100g, totals.fiber * factor))
+      );
+      const yieldServings = Math.max(0.5, parent.yieldServings || 1);
+      const gramsPerUnit = Math.max(0.1, roundMacro(totals.grams / yieldServings));
+      const servingLabel = `1 ${parent.defaultUnit === 'piece' ? 'piece' : 'serving'} (${gramsPerUnit} g)`;
+
+      await db
+        .update(ingredients)
+        .set({
+          caloriesPer100g,
+          proteinPer100g,
+          fatPer100g,
+          totalCarbsPer100g,
+          fiberPer100g,
+          gramsPerUnit,
+          servingLabel,
+          updatedAt: new Date(),
+        })
+        .where(eq(ingredients.id, parentId));
+
+      affectedIds.add(parentId);
+      updatedParents.push(parentId);
+    }
+
+    queue = updatedParents;
+  }
+
+  // Recompute total macros for any meal referencing an affected ingredient
+  const allAffected = [...affectedIds];
+  const mealLinks = await db
+    .select({ mealId: mealIngredients.mealId })
+    .from(mealIngredients)
+    .where(inArray(mealIngredients.ingredientId, allAffected));
+
+  const mealIds = [...new Set(mealLinks.map((m) => m.mealId))];
+  if (mealIds.length === 0) return;
+
+  const allMealItems = await db
+    .select({
+      id: mealIngredients.id,
+      mealId: mealIngredients.mealId,
+      ingredientId: mealIngredients.ingredientId,
+      quantity: mealIngredients.quantity,
+      unit: mealIngredients.unit,
+      name: ingredients.name,
+      category: ingredients.category,
+      defaultUnit: ingredients.defaultUnit,
+      gramsPerUnit: ingredients.gramsPerUnit,
+      caloriesPer100g: ingredients.caloriesPer100g,
+      proteinPer100g: ingredients.proteinPer100g,
+      fatPer100g: ingredients.fatPer100g,
+      totalCarbsPer100g: ingredients.totalCarbsPer100g,
+      fiberPer100g: ingredients.fiberPer100g,
+    })
+    .from(mealIngredients)
+    .innerJoin(ingredients, eq(mealIngredients.ingredientId, ingredients.id))
+    .where(inArray(mealIngredients.mealId, mealIds));
+
+  for (const mealId of mealIds) {
+    const items = allMealItems.filter((it) => it.mealId === mealId);
+    const macrosList = items.map((it) =>
+      computeIngredientMacros(
+        {
+          id: it.ingredientId,
+          name: it.name,
+          category: it.category,
+          defaultUnit: it.defaultUnit,
+          gramsPerUnit: it.gramsPerUnit,
+          caloriesPer100g: it.caloriesPer100g,
+          proteinPer100g: it.proteinPer100g,
+          fatPer100g: it.fatPer100g,
+          totalCarbsPer100g: it.totalCarbsPer100g,
+          fiberPer100g: it.fiberPer100g,
+        },
+        it.quantity,
+        it.unit
+      )
+    );
+    const totals = sumMacros(macrosList);
+
+    await db
+      .update(meals)
+      .set({
+        totalCalories: totals.calories,
+        totalProtein: totals.protein,
+        totalFat: totals.fat,
+        totalCarbs: totals.totalCarbs,
+        totalFiber: totals.fiber,
+        totalNetCarbs: totals.netCarbs,
+        updatedAt: new Date(),
+      })
+      .where(eq(meals.id, mealId));
+  }
+}
+
 apiRouter.get('/ingredients', async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
@@ -536,6 +968,9 @@ apiRouter.get('/ingredients', async (req: AuthRequest, res) => {
           fiberPer100g: ingredients.fiberPer100g,
           isGlobal: ingredients.isGlobal,
           isShared: ingredients.isShared,
+          isComposite: ingredients.isComposite,
+          yieldServings: ingredients.yieldServings,
+          instructions: ingredients.instructions,
           createdAt: ingredients.createdAt,
           updatedAt: ingredients.updatedAt,
         })
@@ -546,9 +981,16 @@ apiRouter.get('/ingredients', async (req: AuthRequest, res) => {
       fetchUserFavoriteIds(dbUser.id),
     ]);
 
+    const compositeIds = rows.filter((r) => r.isComposite).map((r) => r.id);
+    const componentsMap = await fetchIngredientComponentsMap(compositeIds);
+
     const enriched = rows
       .map((row) => ({
         ...row,
+        isComposite: Boolean(row.isComposite),
+        yieldServings: row.yieldServings ?? 1,
+        instructions: row.instructions ?? '',
+        components: componentsMap.get(row.id) ?? [],
         authorName: row.authorName || (row.isGlobal ? 'SnapCarb' : 'Member'),
         isFavorite: favSet.has(row.id),
         isOwner:
@@ -702,22 +1144,87 @@ apiRouter.post('/ingredients/parse-label', handleParseNutritionLabel);
 apiRouter.post('/ingredients', async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
-    const parsed = normalizeIngredientInput(req.body ?? {});
+    const isComposite = Boolean(req.body?.isComposite);
     const canCreateGlobal = canManageAllIngredients(dbUser.role);
     const isGlobal = canCreateGlobal && Boolean(req.body?.isGlobal);
     const isShared = isGlobal ? true : req.body?.isShared === false ? false : true;
     const markFavorite = Boolean(req.body?.isFavorite);
 
-    const [created] = await db
-      .insert(ingredients)
-      .values({
-        createdByUserId: isGlobal ? null : dbUser.id,
-        ...parsed,
-        isGlobal,
-        isShared,
-        updatedAt: new Date(),
-      })
-      .returning();
+    let created: typeof ingredients.$inferSelect;
+    let components: Array<{
+      id: number;
+      componentIngredientId: number;
+      name: string;
+      category: string;
+      isComposite: boolean;
+      quantity: number;
+      unit: string;
+      grams: number;
+      macros: {
+        grams: number;
+        calories: number;
+        protein: number;
+        fat: number;
+        totalCarbs: number;
+        fiber: number;
+        netCarbs: number;
+      };
+    }> = [];
+
+    if (isComposite) {
+      const compositeData = await resolveCompositeIngredientData(dbUser.id, req.body ?? {});
+      const [inserted] = await db
+        .insert(ingredients)
+        .values({
+          createdByUserId: isGlobal ? null : dbUser.id,
+          ...compositeData.fields,
+          isGlobal,
+          isShared,
+          updatedAt: new Date(),
+        })
+        .returning();
+      created = inserted;
+
+      const insertComps = () =>
+        db.insert(ingredientComponents).values(
+          compositeData.computedComponents.map((c) => ({
+            parentIngredientId: created.id,
+            componentIngredientId: c.componentIngredientId,
+            quantity: c.quantity,
+            unit: c.unit,
+            grams: c.grams,
+          }))
+        );
+      try {
+        await insertComps();
+      } catch (err) {
+        if (isPermissionDeniedError(err) && (await tryGrantAppUserPrivileges())) {
+          await insertComps();
+        } else {
+          await db.delete(ingredients).where(eq(ingredients.id, created.id)).catch(() => {});
+          throw err;
+        }
+      }
+
+      const compMap = await fetchIngredientComponentsMap([created.id]);
+      components = compMap.get(created.id) ?? [];
+    } else {
+      const parsed = normalizeIngredientInput(req.body ?? {});
+      const [inserted] = await db
+        .insert(ingredients)
+        .values({
+          createdByUserId: isGlobal ? null : dbUser.id,
+          ...parsed,
+          isComposite: false,
+          yieldServings: 1,
+          instructions: String(req.body?.instructions ?? '').trim().slice(0, 4000),
+          isGlobal,
+          isShared,
+          updatedAt: new Date(),
+        })
+        .returning();
+      created = inserted;
+    }
 
     let isFavorite = false;
     if (markFavorite) {
@@ -740,11 +1247,12 @@ apiRouter.post('/ingredients', async (req: AuthRequest, res) => {
     logPm2(
       'INFO',
       'MEAL',
-      `${isGlobal ? 'Global' : 'Shared'} ingredient created by ${dbUser.email} (${dbUser.role}): ${parsed.name}`
+      `${isComposite ? 'Composite ' : ''}${isGlobal ? 'Global' : 'Shared'} ingredient created by ${dbUser.email} (${dbUser.role}): ${created.name}`
     );
     res.status(201).json({
       ingredient: {
         ...created,
+        components,
         authorName: isGlobal ? 'SnapCarb' : dbUser.displayName,
         isFavorite,
         isOwner: true,
@@ -752,7 +1260,10 @@ apiRouter.post('/ingredients', async (req: AuthRequest, res) => {
     });
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Unable to create ingredient.';
-    if (error instanceof Error && /required|barcode/i.test(msg)) {
+    if (
+      error instanceof Error &&
+      /required|barcode|component|weight|quantities|itself|cycle|not found/i.test(msg)
+    ) {
       res.status(400).json({ error: msg });
       return;
     }
@@ -792,7 +1303,10 @@ apiRouter.put('/ingredients/:id', async (req: AuthRequest, res) => {
       return;
     }
 
-    const parsed = normalizeIngredientInput(req.body ?? {});
+    const nextIsComposite =
+      typeof req.body?.isComposite === 'boolean'
+        ? req.body.isComposite
+        : Boolean(existing.isComposite);
     const nextIsGlobal =
       canManageAll && typeof req.body?.isGlobal === 'boolean'
         ? req.body.isGlobal
@@ -803,16 +1317,80 @@ apiRouter.put('/ingredients/:id', async (req: AuthRequest, res) => {
         ? req.body.isShared
         : existing.isShared;
 
-    const [updated] = await db
-      .update(ingredients)
-      .set({
-        ...parsed,
-        isGlobal: nextIsGlobal,
-        isShared: nextShared,
-        updatedAt: new Date(),
-      })
-      .where(eq(ingredients.id, id))
-      .returning();
+    let updated: typeof ingredients.$inferSelect;
+    let components: Array<{
+      id: number;
+      componentIngredientId: number;
+      name: string;
+      category: string;
+      isComposite: boolean;
+      quantity: number;
+      unit: string;
+      grams: number;
+      macros: {
+        grams: number;
+        calories: number;
+        protein: number;
+        fat: number;
+        totalCarbs: number;
+        fiber: number;
+        netCarbs: number;
+      };
+    }> = [];
+
+    if (nextIsComposite) {
+      const compositeData = await resolveCompositeIngredientData(dbUser.id, req.body ?? {}, id);
+      const [row] = await db
+        .update(ingredients)
+        .set({
+          ...compositeData.fields,
+          isGlobal: nextIsGlobal,
+          isShared: nextShared,
+          updatedAt: new Date(),
+        })
+        .where(eq(ingredients.id, id))
+        .returning();
+      updated = row;
+
+      await db.delete(ingredientComponents).where(eq(ingredientComponents.parentIngredientId, id));
+      await db.insert(ingredientComponents).values(
+        compositeData.computedComponents.map((c) => ({
+          parentIngredientId: id,
+          componentIngredientId: c.componentIngredientId,
+          quantity: c.quantity,
+          unit: c.unit,
+          grams: c.grams,
+        }))
+      );
+
+      const compMap = await fetchIngredientComponentsMap([id]);
+      components = compMap.get(id) ?? [];
+    } else {
+      const parsed = normalizeIngredientInput(req.body ?? {});
+      const [row] = await db
+        .update(ingredients)
+        .set({
+          ...parsed,
+          isComposite: false,
+          yieldServings: 1,
+          instructions: String(req.body?.instructions ?? existing.instructions ?? '').trim().slice(0, 4000),
+          isGlobal: nextIsGlobal,
+          isShared: nextShared,
+          updatedAt: new Date(),
+        })
+        .where(eq(ingredients.id, id))
+        .returning();
+      updated = row;
+
+      if (existing.isComposite) {
+        await db.delete(ingredientComponents).where(eq(ingredientComponents.parentIngredientId, id));
+      }
+    }
+
+    // Recalculate any parent composite ingredients and meals that depend on this ingredient
+    await recalculateDependentCompositesAndMeals(id).catch((err) => {
+      console.error('Failed to recalculate dependent recipes after ingredient update:', err);
+    });
 
     let isFavorite = (await fetchUserFavoriteIds(dbUser.id)).has(id);
     if (typeof req.body?.isFavorite === 'boolean') {
@@ -849,6 +1427,7 @@ apiRouter.put('/ingredients/:id', async (req: AuthRequest, res) => {
     res.json({
       ingredient: {
         ...updated,
+        components,
         authorName,
         isFavorite,
         isOwner: true,
@@ -856,7 +1435,10 @@ apiRouter.put('/ingredients/:id', async (req: AuthRequest, res) => {
     });
   } catch (error) {
     const msg = error instanceof Error ? error.message : 'Unable to update ingredient.';
-    if (error instanceof Error && /required|barcode/i.test(msg)) {
+    if (
+      error instanceof Error &&
+      /required|barcode|component|weight|quantities|itself|cycle|not found/i.test(msg)
+    ) {
       res.status(400).json({ error: msg });
       return;
     }
@@ -978,6 +1560,19 @@ apiRouter.delete('/ingredients/:id', async (req: AuthRequest, res) => {
       return;
     }
 
+    const usedInComposite = await db
+      .select({ id: ingredientComponents.id })
+      .from(ingredientComponents)
+      .where(eq(ingredientComponents.componentIngredientId, id))
+      .limit(1);
+
+    if (usedInComposite.length > 0) {
+      res.status(409).json({
+        error: 'This ingredient is used inside one or more composite ingredients. Remove it from them first.',
+      });
+      return;
+    }
+
     await db.delete(ingredients).where(eq(ingredients.id, id));
     res.json({ deleted: true });
   } catch (error) {
@@ -1000,6 +1595,7 @@ async function hydrateMeals(mealRows: (typeof meals.$inferSelect)[]) {
       grams: mealIngredients.grams,
       ingredientName: ingredients.name,
       category: ingredients.category,
+      isComposite: ingredients.isComposite,
       defaultUnit: ingredients.defaultUnit,
       gramsPerUnit: ingredients.gramsPerUnit,
       caloriesPer100g: ingredients.caloriesPer100g,
@@ -1011,6 +1607,11 @@ async function hydrateMeals(mealRows: (typeof meals.$inferSelect)[]) {
     .from(mealIngredients)
     .innerJoin(ingredients, eq(mealIngredients.ingredientId, ingredients.id))
     .where(sql`${mealIngredients.mealId} IN (${sql.join(mealIds.map((id) => sql`${id}`), sql`, `)})`);
+
+  const compositeIngredientIds = allItems
+    .filter((it) => it.isComposite)
+    .map((it) => it.ingredientId);
+  const compMap = await fetchIngredientComponentsMap(compositeIngredientIds);
 
   const authorIds = [...new Set(mealRows.map((m) => m.userId))];
   const authors = await db
@@ -1039,20 +1640,24 @@ async function hydrateMeals(mealRows: (typeof meals.$inferSelect)[]) {
           it.quantity,
           it.unit
         );
+        const componentList = compMap.get(it.ingredientId) ?? [];
         return {
           id: it.id,
           ingredientId: it.ingredientId,
           name: it.ingredientName,
           category: it.category,
+          isComposite: Boolean(it.isComposite),
+          componentSummary: componentList.map((c) => c.name),
           quantity: it.quantity,
           unit: it.unit,
-          grams: it.grams,
+          grams: macros.grams,
           macros,
         };
       });
 
     return {
       ...meal,
+      instructions: meal.instructions ?? '',
       authorName: authorMap.get(meal.userId) ?? 'SnapCarb Chef',
       items,
     };
@@ -1184,6 +1789,8 @@ apiRouter.post('/meals', async (req: AuthRequest, res) => {
     }
 
     const description = String(req.body?.description ?? '').trim().slice(0, 300);
+    const instructions = String(req.body?.instructions ?? '').trim().slice(0, 4000);
+    const imagePath = validateMealImagePath(req.body?.imagePath);
     const category = String(req.body?.category ?? 'Lunch').trim().slice(0, 30);
     const servings = Math.max(0.5, Math.min(20, Number(req.body?.servings) || 1));
     const isShared = Boolean(req.body?.isShared);
@@ -1199,6 +1806,8 @@ apiRouter.post('/meals', async (req: AuthRequest, res) => {
         userId: dbUser.id,
         name,
         description,
+        instructions,
+        imagePath,
         category,
         servings,
         isShared,
@@ -1262,6 +1871,14 @@ apiRouter.put('/meals/:id', async (req: AuthRequest, res) => {
       return;
     }
     const description = String(req.body?.description ?? existing.description).trim().slice(0, 300);
+    const instructions =
+      req.body?.instructions !== undefined
+        ? String(req.body.instructions ?? '').trim().slice(0, 4000)
+        : existing.instructions ?? '';
+    const imagePath =
+      req.body?.imagePath !== undefined
+        ? validateMealImagePath(req.body.imagePath)
+        : existing.imagePath;
     const category = String(req.body?.category ?? existing.category).trim().slice(0, 30);
     const servings = Math.max(0.5, Math.min(20, Number(req.body?.servings) || existing.servings));
     const isShared = typeof req.body?.isShared === 'boolean' ? req.body.isShared : existing.isShared;
@@ -1276,6 +1893,8 @@ apiRouter.put('/meals/:id', async (req: AuthRequest, res) => {
       .set({
         name,
         description,
+        instructions,
+        imagePath,
         category,
         servings,
         isShared,
@@ -1395,6 +2014,7 @@ apiRouter.post('/meals/:id/clone', async (req: AuthRequest, res) => {
         isFeatured: false,
         shareCode: generateShareCode(),
         imagePath: source.imagePath,
+        instructions: source.instructions ?? '',
         totalCalories: source.totalCalories,
         totalProtein: source.totalProtein,
         totalFat: source.totalFat,

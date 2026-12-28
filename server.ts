@@ -67,6 +67,8 @@ async function startServer() {
   const trustProxy = parseTrustProxySetting(process.env['TRUST_PROXY']);
   app.set('trust proxy', trustProxy);
   app.use('/api/quick-items/parse-label', express.json({ limit: '8mb' }));
+  app.use('/api/ingredients/parse-label', express.json({ limit: '8mb' }));
+  app.use('/api/meals', express.json({ limit: '5mb' }));
   app.use(express.json({ limit: '1mb' }));
 
   // Log requested URLs (app pages, /admin, and /api/*) with proxy headers to PM2 stdout/stderr

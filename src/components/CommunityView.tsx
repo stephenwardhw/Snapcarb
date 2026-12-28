@@ -2,8 +2,11 @@ import React, { useMemo, useState } from 'react';
 import {
   Camera,
   ChefHat,
+  ChevronDown,
+  ChevronUp,
   CopyPlus,
   Edit3,
+  Layers,
   Plus,
   ScanBarcode,
   Sparkles,
@@ -109,10 +112,11 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [cloningId, setCloningId] = useState<number | null>(null);
   const [failedImages, setFailedImages] = useState<Record<number, boolean>>({});
+  const [expandedMealDetails, setExpandedMealDetails] = useState<Record<number, boolean>>({});
   const [notice, setNotice] = useState<string | null>(null);
 
   const [ingFormOpen, setIngFormOpen] = useState(false);
-  const [ingFormMode, setIngFormMode] = useState<'barcode' | 'label' | null>(null);
+  const [ingFormMode, setIngFormMode] = useState<'barcode' | 'label' | 'composite' | null>(null);
   const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
   const [ingError, setIngError] = useState<string | null>(null);
   const [deletingIngId, setDeletingIngId] = useState<number | null>(null);
@@ -525,6 +529,64 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                         {roundMacro(meal.totalFat / Math.max(0.5, meal.servings))}g F ·{' '}
                         {calPerServing} kcal / srv
                       </p>
+
+                      {Boolean((meal.instructions && meal.instructions.trim()) || meal.items.length > 0) && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedMealDetails((prev) => ({
+                                ...prev,
+                                [meal.id]: !prev[meal.id],
+                              }))
+                            }
+                            className="text-xs font-semibold text-[#15803D] hover:underline inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            {expandedMealDetails[meal.id] ? (
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            ) : (
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            )}
+                            <span>
+                              {expandedMealDetails[meal.id]
+                                ? 'Hide Recipe Details'
+                                : meal.instructions?.trim()
+                                  ? 'Ingredients & Instructions'
+                                  : 'View Ingredients'}
+                            </span>
+                          </button>
+
+                          {expandedMealDetails[meal.id] && (
+                            <div className="mt-2 p-3 rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] space-y-2 text-xs text-[#132A20]">
+                              {meal.items.length > 0 && (
+                                <div>
+                                  <div className="font-semibold text-[#476355] mb-1">Ingredients</div>
+                                  <ul className="space-y-0.5 text-[#527062]">
+                                    {meal.items.map((it, i) => (
+                                      <li key={`${it.ingredientId}-${i}`}>
+                                        {it.quantity} {it.unit} {it.name}
+                                        {it.isComposite && (
+                                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-[#EDF5EF] text-[#15803D] text-[10px] font-semibold">
+                                            Composite
+                                          </span>
+                                        )}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              )}
+                              {meal.instructions?.trim() && (
+                                <div className={meal.items.length > 0 ? 'pt-2 border-t border-[#E2EBE4]' : ''}>
+                                  <div className="font-semibold text-[#476355] mb-1">Instructions</div>
+                                  <p className="whitespace-pre-wrap leading-relaxed text-[#132A20]">
+                                    {meal.instructions}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -648,9 +710,17 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
-                          <h3 className="font-display text-base font-bold text-[#132A20] leading-snug">
-                            {item.name}
-                          </h3>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <h3 className="font-display text-base font-bold text-[#132A20] leading-snug">
+                              {item.name}
+                            </h3>
+                            {item.isComposite && (
+                              <span className="px-1.5 py-0.5 rounded bg-[#EDF5EF] text-[#15803D] text-[10px] font-semibold inline-flex items-center gap-1">
+                                <Layers className="w-2.5 h-2.5" />
+                                <span>Composite</span>
+                              </span>
+                            )}
+                          </div>
                           <p className="text-xs text-[#527062] mt-0.5">
                             {item.category} · {srvLabel} ·{' '}
                             {item.isGlobal
@@ -782,6 +852,7 @@ export const CommunityView: React.FC<CommunityViewProps> = ({
         canMarkGlobal={canManageAll}
         defaultFavorite={!editingIng}
         initialMode={ingFormMode}
+        availableIngredients={sharedIngredients}
         onSave={onSaveIngredient}
         onLookupIngredient={onLookupIngredient}
         onLookupBarcode={onLookupBarcode}

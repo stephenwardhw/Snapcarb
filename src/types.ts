@@ -45,6 +45,32 @@ export interface MacroGoals {
   weightGoalPace?: 'lose' | 'maintain' | 'gain' | string;
 }
 
+export interface IngredientComponentItem {
+  id?: number;
+  componentIngredientId: number;
+  name: string;
+  category: string;
+  isComposite?: boolean;
+  quantity: number;
+  unit: string;
+  grams: number;
+  macros?: {
+    grams: number;
+    calories: number;
+    protein: number;
+    fat: number;
+    totalCarbs: number;
+    fiber: number;
+    netCarbs: number;
+  };
+}
+
+export interface IngredientComponentInput {
+  ingredientId: number;
+  quantity: number;
+  unit: string;
+}
+
 export interface Ingredient {
   id: number;
   createdByUserId: number | null;
@@ -61,6 +87,10 @@ export interface Ingredient {
   fiberPer100g: number;
   isGlobal: boolean;
   isShared?: boolean;
+  isComposite?: boolean;
+  yieldServings?: number;
+  instructions?: string;
+  components?: IngredientComponentItem[];
   isFavorite?: boolean;
   isOwner?: boolean;
   authorName?: string;
@@ -89,6 +119,10 @@ export interface IngredientPayload {
   isFavorite?: boolean;
   isShared?: boolean;
   isGlobal?: boolean;
+  isComposite?: boolean;
+  yieldServings?: number;
+  instructions?: string;
+  components?: IngredientComponentInput[];
 }
 
 export interface IngredientLookupResult {
@@ -161,6 +195,8 @@ export interface MealIngredientItem {
   ingredientId: number;
   name: string;
   category: string;
+  isComposite?: boolean;
+  componentSummary?: string[];
   quantity: number;
   unit: string;
   grams: number;
@@ -187,6 +223,7 @@ export interface Meal {
   isFeatured: boolean;
   shareCode: string;
   imagePath: string | null;
+  instructions?: string;
   totalCalories: number;
   totalProtein: number;
   totalFat: number;
