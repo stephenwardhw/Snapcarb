@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { roundMacro } from '../lib/macros.ts';
 import { IngredientFormModal } from './IngredientFormModal.tsx';
+import { FoodDetailPage } from './FoodDetailPage.tsx';
 import {
   PaginationControls,
   SearchInput,
@@ -138,6 +139,9 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
   const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
   const [loggingKey, setLoggingKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [detailStack, setDetailStack] = useState<
+    Array<{ kind: 'meal' | 'ingredient'; id: number }>
+  >([]);
 
   const unifiedRows = useMemo<UnifiedFoodRow[]>(() => {
     const rows: UnifiedFoodRow[] = [];
@@ -429,6 +433,86 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
       </span>
     );
   };
+
+  const openDetailForRow = (row: UnifiedFoodRow) => {
+    if (row.meal) {
+      setDetailStack([{ kind: 'meal', id: row.meal.id }]);
+    } else if (row.ingredient) {
+      setDetailStack([{ kind: 'ingredient', id: row.ingredient.id }]);
+    }
+  };
+
+  const currentDetail = detailStack.length > 0 ? detailStack[detailStack.length - 1] : null;
+  const activeDetailMeal =
+    currentDetail?.kind === 'meal'
+      ? meals.find((m) => m.id === currentDetail.id) ??
+        sharedMeals.find((m) => m.id === currentDetail.id)
+      : undefined;
+  const activeDetailIngredient =
+    currentDetail?.kind === 'ingredient'
+      ? ingredients.find((i) => i.id === currentDetail.id)
+      : undefined;
+
+  if (currentDetail) {
+    const prevDetail =
+      detailStack.length > 1 ? detailStack[detailStack.length - 2] : null;
+    const prevLabel = prevDetail
+      ? prevDetail.kind === 'meal'
+        ? `Back to ${
+            (
+              meals.find((m) => m.id === prevDetail.id) ??
+              sharedMeals.find((m) => m.id === prevDetail.id)
+            )?.name ?? 'Meal'
+          }`
+        : `Back to ${
+            ingredients.find((i) => i.id === prevDetail.id)?.name ?? 'Ingredient'
+          }`
+      : 'Back to Meals & Ingredients';
+
+    return (
+      <>
+        <FoodDetailPage
+          key={`${currentDetail.kind}-${currentDetail.id}`}
+          meal={activeDetailMeal}
+          ingredient={activeDetailIngredient}
+          allIngredients={ingredients}
+          currentUserId={currentUserId}
+          userRole={userRole}
+          backLabel={prevLabel}
+          onBack={() => setDetailStack((prev) => prev.slice(0, -1))}
+          onOpenIngredientDetail={(ing) =>
+            setDetailStack((prev) => [...prev, { kind: 'ingredient', id: ing.id }])
+          }
+          onLogMeal={onLogMeal}
+          onLogIngredient={onLogIngredient}
+          onEditMeal={onEditMeal}
+          onEditIngredient={(ing) => {
+            setEditingIng(ing);
+            setIngModalMode(null);
+            setIngModalOpen(true);
+          }}
+          onToggleFavoriteIngredient={onToggleFavoriteIngredient}
+        />
+
+        <IngredientFormModal
+          open={ingModalOpen}
+          onClose={() => {
+            setIngModalOpen(false);
+            setEditingIng(null);
+            setIngModalMode(null);
+          }}
+          editingIngredient={editingIng}
+          canMarkGlobal={canManageAll}
+          initialMode={ingModalMode}
+          availableIngredients={ingredients}
+          onSave={onSaveIngredient}
+          onLookupIngredient={onLookupIngredient}
+          onLookupBarcode={onLookupBarcode}
+          onParseNutritionLabel={onParseNutritionLabel}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="space-y-5">
@@ -728,9 +812,13 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
                               />
                             </button>
                           )}
-                          <span className="text-sm font-semibold text-[#132A20]">
+                          <button
+                            type="button"
+                            onClick={() => openDetailForRow(row)}
+                            className="text-sm font-semibold text-[#132A20] hover:text-[#15803D] hover:underline text-left cursor-pointer"
+                          >
                             {row.name}
-                          </span>
+                          </button>
                         </div>
                         <div className="text-xs text-[#527062] mt-0.5">
                           {row.detailLabel} · {row.authorLabel}
@@ -800,9 +888,13 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-sm font-semibold text-[#132A20]">
+                        <button
+                          type="button"
+                          onClick={() => openDetailForRow(row)}
+                          className="text-sm font-semibold text-[#132A20] hover:text-[#15803D] hover:underline text-left cursor-pointer"
+                        >
                           {row.name}
-                        </span>
+                        </button>
                         {renderKindBadge(row.kind)}
                       </div>
                       <p className="text-xs text-[#527062] mt-0.5">

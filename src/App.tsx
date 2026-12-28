@@ -893,7 +893,7 @@ export default function App() {
   const navItems: { id: ActiveTab; label: string; icon: typeof CalendarCheck }[] = [
     { id: 'today', label: 'Today', icon: CalendarCheck },
     { id: 'meals', label: 'My Meals', icon: ChefHat },
-    { id: 'foods', label: 'Foods List', icon: UtensilsCrossed },
+    { id: 'foods', label: 'Meals & Ingredients', icon: UtensilsCrossed },
     { id: 'community', label: 'Community', icon: Globe },
     { id: 'analytics', label: 'Analytics', icon: BarChart3 },
     { id: 'goals', label: 'Goals', icon: Target },
@@ -1009,19 +1009,6 @@ export default function App() {
                 <span>Admin</span>
               </a>
             )}
-            <button
-              type="button"
-              onClick={() => setActiveTab('foods')}
-              aria-label="Foods List"
-              title="Meals & Ingredients List"
-              className={`min-h-[38px] min-w-[38px] rounded-lg border flex items-center justify-center cursor-pointer ${
-                activeTab === 'foods'
-                  ? 'border-[#132A20] bg-[#132A20] text-white'
-                  : 'border-[#E2EBE4] text-[#476355] hover:bg-[#F6FAF7]'
-              }`}
-            >
-              <UtensilsCrossed className="w-4 h-4" />
-            </button>
             <button
               type="button"
               onClick={() => setActiveTab('profile')}
@@ -1192,14 +1179,15 @@ export default function App() {
 
         </main>
 
-        {/* Mobile Fixed Bottom Thumb Bar (5 destinations max) */}
+        {/* Mobile Fixed Bottom Thumb Bar */}
         <nav
           aria-label="Mobile navigation"
-          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-[#E2EBE4] grid grid-cols-5 items-center"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 backdrop-blur-md border-t border-[#E2EBE4] grid grid-cols-6 items-center"
         >
           {[
             { id: 'today' as const, label: 'Today', icon: CalendarCheck },
             { id: 'meals' as const, label: 'Meals', icon: ChefHat },
+            { id: 'foods' as const, label: 'Foods', icon: UtensilsCrossed },
             { id: 'community' as const, label: 'Share', icon: Globe },
             { id: 'analytics' as const, label: 'Stats', icon: BarChart3 },
             { id: 'goals' as const, label: 'Goals', icon: Target },
@@ -1211,12 +1199,12 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
+                className={`min-h-[48px] flex flex-col items-center justify-center gap-0.5 cursor-pointer px-0.5 ${
                   active ? 'text-[#15803D]' : 'text-[#527062]'
                 }`}
               >
                 <Icon className="w-5 h-5" />
-                <span className="text-[11px] font-semibold tracking-tight">
+                <span className="text-[10px] font-semibold tracking-tight leading-none">
                   {item.label}
                 </span>
               </button>
