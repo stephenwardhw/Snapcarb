@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRightLeft,
   Camera,
   Check,
   ChefHat,
@@ -20,6 +21,8 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ConvertFoodResult,
+  ConvertTargetType,
   Ingredient,
   IngredientLookupResult,
   IngredientPayload,
@@ -32,6 +35,7 @@ import { compressImageToDataUrl } from '../lib/imageUtils.ts';
 import { IngredientFormModal } from './IngredientFormModal.tsx';
 import { FoodDetailPage } from './FoodDetailPage.tsx';
 import { LogServingModal } from './LogServingModal.tsx';
+import { ConvertFoodModal } from './ConvertFoodModal.tsx';
 import {
   PaginationControls,
   SearchInput,
@@ -98,6 +102,13 @@ interface MealsViewProps {
     unit: string;
   }) => Promise<void>;
   onResetServingPreference: (target: { mealId?: number; ingredientId?: number }) => Promise<void>;
+  onConvertFood: (payload: {
+    sourceType: 'meal' | 'ingredient';
+    sourceId: number;
+    targetType: ConvertTargetType;
+    category: string;
+    keepOriginal: boolean;
+  }) => Promise<ConvertFoodResult>;
   servingPreferences: UserServingPreference[];
   selectedDate: string;
   currentUserId: number;
@@ -137,6 +148,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
   onLogCustom,
   onSaveServingPreference,
   onResetServingPreference,
+  onConvertFood,
   servingPreferences,
   selectedDate,
   currentUserId,
@@ -198,6 +210,12 @@ export const MealsView: React.FC<MealsViewProps> = ({
     meal?: Meal;
     ingredient?: Ingredient;
   }>({ open: false, mode: 'log' });
+  const [convertModalState, setConvertModalState] = useState<{
+    open: boolean;
+    meal?: Meal;
+    ingredient?: Ingredient;
+  }>({ open: false });
+  const [convertNotice, setConvertNotice] = useState<string | null>(null);
   const canManageAll = userRole === 'admin' || userRole === 'creator';
 
   const mealPrefMap = useMemo(() => {
@@ -568,6 +586,13 @@ export const MealsView: React.FC<MealsViewProps> = ({
               ingredient: activeDetailIngredient,
             })
           }
+          onOpenConvert={() =>
+            setConvertModalState({
+              open: true,
+              meal: activeDetailMeal,
+              ingredient: activeDetailIngredient,
+            })
+          }
         />
 
         <IngredientFormModal
@@ -604,6 +629,30 @@ export const MealsView: React.FC<MealsViewProps> = ({
           onSavePreference={onSaveServingPreference}
           onResetPreference={onResetServingPreference}
           onLogCustom={onLogCustom}
+        />
+
+        <ConvertFoodModal
+          open={convertModalState.open}
+          meal={convertModalState.meal}
+          ingredient={convertModalState.ingredient}
+          onClose={() => setConvertModalState({ open: false })}
+          onConvert={onConvertFood}
+          onConverted={(result) => {
+            if (result.meal) {
+              setDetailStack([{ kind: 'meal', id: result.meal.id }]);
+              setConvertNotice(
+                result.note ||
+                  `Moved "${result.meal.name}" into My Meals.`
+              );
+            } else if (result.ingredient) {
+              setDetailStack([]);
+              setConvertNotice(
+                result.keptSource
+                  ? `Created "${result.ingredient.name}" as a ${result.targetType === 'composite' ? 'composite' : 'single'} ingredient copy.`
+                  : `Moved "${result.ingredient.name}" to ${result.targetType === 'composite' ? 'composite ingredients' : 'ingredients'}.`
+              );
+            }
+          }}
         />
       </>
     );
@@ -1224,6 +1273,20 @@ export const MealsView: React.FC<MealsViewProps> = ({
         </button>
       </div>
 
+      {convertNotice && (
+        <div className="rounded-2xl bg-[#EDF5EF] border border-[#A7D7B8] px-4 py-3 flex items-center justify-between gap-3 text-sm font-medium text-[#166534]">
+          <span>{convertNotice}</span>
+          <button
+            type="button"
+            onClick={() => setConvertNotice(null)}
+            aria-label="Dismiss message"
+            className="text-[#166534] hover:opacity-75 cursor-pointer shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
       {meals.length === 0 ? (
         <div className="bg-white rounded-2xl border border-[#E2EBE4] p-10 text-center">
           <div className="w-14 h-14 rounded-2xl bg-[#EDF5EF] text-[#15803D] flex items-center justify-center mx-auto mb-4">
@@ -1437,6 +1500,15 @@ export const MealsView: React.FC<MealsViewProps> = ({
                     )}
                     <button
                       type="button"
+                      onClick={() => setConvertModalState({ open: true, meal })}
+                      aria-label={`Move or convert ${meal.name}`}
+                      title="Move to composite or single ingredient"
+                      className="min-h-[40px] min-w-[40px] rounded-xl border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:text-[#15803D] hover:bg-[#F6FAF7] cursor-pointer"
+                    >
+                      <ArrowRightLeft className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => openEditMeal(meal)}
                       aria-label={`Edit ${meal.name}`}
                       className="min-h-[40px] min-w-[40px] rounded-xl border border-[#D4E2D7] flex items-center justify-center text-[#476355] hover:bg-[#F6FAF7] cursor-pointer"
@@ -1474,6 +1546,25 @@ export const MealsView: React.FC<MealsViewProps> = ({
           </div>
         </div>
       )}
+
+      <ConvertFoodModal
+        open={convertModalState.open}
+        meal={convertModalState.meal}
+        ingredient={convertModalState.ingredient}
+        onClose={() => setConvertModalState({ open: false })}
+        onConvert={onConvertFood}
+        onConverted={(result) => {
+          if (result.ingredient) {
+            setConvertNotice(
+              result.keptSource
+                ? `Created "${result.ingredient.name}" as a ${result.targetType === 'composite' ? 'composite' : 'single'} ingredient copy.`
+                : `Moved "${result.ingredient.name}" to ${result.targetType === 'composite' ? 'composite ingredients' : 'ingredients'}.`
+            );
+          } else if (result.meal) {
+            setConvertNotice(result.note || `Created meal "${result.meal.name}".`);
+          }
+        }}
+      />
     </div>
   );
 };

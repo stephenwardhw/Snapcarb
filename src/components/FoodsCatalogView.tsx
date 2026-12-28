@@ -17,6 +17,7 @@ import { formatUnitLabel, roundMacro } from '../lib/macros.ts';
 import { IngredientFormModal } from './IngredientFormModal.tsx';
 import { FoodDetailPage } from './FoodDetailPage.tsx';
 import { LogServingModal } from './LogServingModal.tsx';
+import { ConvertFoodModal } from './ConvertFoodModal.tsx';
 import {
   PaginationControls,
   SearchInput,
@@ -26,6 +27,8 @@ import {
   type SortOption,
 } from './ListControls.tsx';
 import type {
+  ConvertFoodResult,
+  ConvertTargetType,
   Ingredient,
   IngredientLookupResult,
   IngredientPayload,
@@ -100,6 +103,13 @@ interface FoodsCatalogViewProps {
     unit: string;
   }) => Promise<void>;
   onResetServingPreference: (target: { mealId?: number; ingredientId?: number }) => Promise<void>;
+  onConvertFood: (payload: {
+    sourceType: 'meal' | 'ingredient';
+    sourceId: number;
+    targetType: ConvertTargetType;
+    category: string;
+    keepOriginal: boolean;
+  }) => Promise<ConvertFoodResult>;
   onSaveIngredient: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
   onToggleFavoriteIngredient: (id: number, isFavorite: boolean) => Promise<void>;
   onLookupIngredient: (query: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
@@ -143,6 +153,7 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
   onLogCustom,
   onSaveServingPreference,
   onResetServingPreference,
+  onConvertFood,
   onSaveIngredient,
   onToggleFavoriteIngredient,
   onLookupIngredient,
@@ -175,6 +186,11 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
     meal?: Meal;
     ingredient?: Ingredient;
   }>({ open: false, mode: 'log' });
+  const [convertModalState, setConvertModalState] = useState<{
+    open: boolean;
+    meal?: Meal;
+    ingredient?: Ingredient;
+  }>({ open: false });
 
   const { mealPrefMap, ingPrefMap } = useMemo(() => {
     const mMap = new Map<number, UserServingPreference>();
@@ -593,6 +609,13 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
               ingredient: activeDetailIngredient,
             })
           }
+          onOpenConvert={() =>
+            setConvertModalState({
+              open: true,
+              meal: activeDetailMeal,
+              ingredient: activeDetailIngredient,
+            })
+          }
         />
 
         <IngredientFormModal
@@ -629,6 +652,23 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
           onSavePreference={onSaveServingPreference}
           onResetPreference={onResetServingPreference}
           onLogCustom={onLogCustom}
+        />
+
+        <ConvertFoodModal
+          open={convertModalState.open}
+          meal={convertModalState.meal}
+          ingredient={convertModalState.ingredient}
+          onClose={() => setConvertModalState({ open: false })}
+          onConvert={onConvertFood}
+          onConverted={(result) => {
+            if (result.meal) {
+              setDetailStack([{ kind: 'meal', id: result.meal.id }]);
+            } else if (result.ingredient) {
+              setDetailStack([{ kind: 'ingredient', id: result.ingredient.id }]);
+            } else {
+              setDetailStack([]);
+            }
+          }}
         />
       </>
     );

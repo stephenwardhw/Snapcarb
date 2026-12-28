@@ -251,6 +251,18 @@ export interface UserServingPreference {
   updatedAt?: string;
 }
 
+export type ConvertTargetType = 'meal' | 'composite' | 'ingredient';
+
+export interface ConvertFoodResult {
+  targetType: ConvertTargetType;
+  meal?: Meal;
+  ingredient?: Ingredient;
+  removedSourceId?: number | null;
+  keptSource?: boolean;
+  inPlace?: boolean;
+  note?: string;
+}
+
 export interface DailyLogEntry {
   id: number;
   userId: number;

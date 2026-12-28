@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  ArrowRightLeft,
   Barcode,
   ChefHat,
   Copy,
@@ -42,6 +43,7 @@ interface FoodDetailPageProps {
   servingPreference?: UserServingPreference;
   onOpenCustomLog: () => void;
   onOpenSetServing: () => void;
+  onOpenConvert?: () => void;
 }
 
 interface MacroGridValues {
@@ -184,6 +186,7 @@ export const FoodDetailPage: React.FC<FoodDetailPageProps> = ({
   servingPreference,
   onOpenCustomLog,
   onOpenSetServing,
+  onOpenConvert,
 }) => {
   const canManageAll = userRole === 'admin' || userRole === 'creator';
   const [logging, setLogging] = useState(false);
@@ -526,6 +529,17 @@ export const FoodDetailPage: React.FC<FoodDetailPageProps> = ({
                     }`}
                   />
                   <span>{ingredient.isFavorite ? 'Favorited' : 'Favorite'}</span>
+                </button>
+              )}
+
+              {isOwner && onOpenConvert && (
+                <button
+                  type="button"
+                  onClick={onOpenConvert}
+                  className="min-h-[42px] px-3.5 rounded-xl border border-[#D4E2D7] bg-white hover:bg-[#F6FAF7] text-[#132A20] text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ArrowRightLeft className="w-3.5 h-3.5 text-[#15803D]" />
+                  <span>Move / Convert</span>
                 </button>
               )}
 

@@ -2162,6 +2162,676 @@ apiRouter.delete('/meals/:id', async (req: AuthRequest, res) => {
   }
 });
 
+const ALLOWED_MEAL_CATEGORIES = ['Breakfast', 'Lunch', 'Dinner', 'Snack', 'Dessert'] as const;
+
+async function hydrateIngredientForUser(
+  ingredientId: number,
+  dbUser: { id: number; role: string }
+) {
+  const [row] = await db
+    .select({
+      id: ingredients.id,
+      createdByUserId: ingredients.createdByUserId,
+      authorName: users.displayName,
+      name: ingredients.name,
+      category: ingredients.category,
+      defaultUnit: ingredients.defaultUnit,
+      gramsPerUnit: ingredients.gramsPerUnit,
+      servingLabel: ingredients.servingLabel,
+      barcode: ingredients.barcode,
+      caloriesPer100g: ingredients.caloriesPer100g,
+      proteinPer100g: ingredients.proteinPer100g,
+      fatPer100g: ingredients.fatPer100g,
+      totalCarbsPer100g: ingredients.totalCarbsPer100g,
+      fiberPer100g: ingredients.fiberPer100g,
+      isGlobal: ingredients.isGlobal,
+      isShared: ingredients.isShared,
+      isComposite: ingredients.isComposite,
+      yieldServings: ingredients.yieldServings,
+      instructions: ingredients.instructions,
+      createdAt: ingredients.createdAt,
+      updatedAt: ingredients.updatedAt,
+    })
+    .from(ingredients)
+    .leftJoin(users, eq(ingredients.createdByUserId, users.id))
+    .where(eq(ingredients.id, ingredientId))
+    .limit(1);
+
+  if (!row) return null;
+
+  const [favSet, componentsMap] = await Promise.all([
+    fetchUserFavoriteIds(dbUser.id),
+    row.isComposite ? fetchIngredientComponentsMap([row.id]) : Promise.resolve(new Map()),
+  ]);
+
+  return {
+    ...row,
+    isComposite: Boolean(row.isComposite),
+    yieldServings: row.yieldServings ?? 1,
+    instructions: row.instructions ?? '',
+    components: componentsMap.get(row.id) ?? [],
+    authorName: row.authorName || (row.isGlobal ? 'SnapCarb' : 'Member'),
+    isFavorite: favSet.has(row.id),
+    isOwner:
+      canManageAllIngredients(dbUser.role) ||
+      (!row.isGlobal && row.createdByUserId === dbUser.id),
+  };
+}
+
+// Convert/move a Meal to a Composite Ingredient or Single Ingredient
+apiRouter.post('/meals/:id/convert', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const mealId = Number(req.params.id);
+    if (!Number.isInteger(mealId) || mealId <= 0) {
+      res.status(400).json({ error: 'Invalid meal ID.' });
+      return;
+    }
+
+    const rawTarget = String(req.body?.targetType ?? '').trim().toLowerCase();
+    if (rawTarget !== 'composite' && rawTarget !== 'ingredient') {
+      res.status(400).json({ error: 'Target type must be "composite" or "ingredient".' });
+      return;
+    }
+    const targetType = rawTarget as 'composite' | 'ingredient';
+    const keepOriginal = Boolean(req.body?.keepOriginal);
+    const requestedCategory = String(req.body?.category ?? '').trim().slice(0, 40);
+    const category = requestedCategory || 'Packaged / Quick';
+
+    const [existingMeal] = await db
+      .select()
+      .from(meals)
+      .where(eq(meals.id, mealId))
+      .limit(1);
+
+    if (!existingMeal) {
+      res.status(404).json({ error: 'Meal not found.' });
+      return;
+    }
+    if (existingMeal.userId !== dbUser.id && dbUser.role !== 'admin') {
+      res.status(403).json({ error: 'You do not have permission to convert this meal.' });
+      return;
+    }
+
+    const mealItemRows = await db
+      .select({
+        ingredientId: mealIngredients.ingredientId,
+        quantity: mealIngredients.quantity,
+        unit: mealIngredients.unit,
+        grams: mealIngredients.grams,
+        name: ingredients.name,
+        category: ingredients.category,
+        defaultUnit: ingredients.defaultUnit,
+        gramsPerUnit: ingredients.gramsPerUnit,
+        caloriesPer100g: ingredients.caloriesPer100g,
+        proteinPer100g: ingredients.proteinPer100g,
+        fatPer100g: ingredients.fatPer100g,
+        totalCarbsPer100g: ingredients.totalCarbsPer100g,
+        fiberPer100g: ingredients.fiberPer100g,
+      })
+      .from(mealIngredients)
+      .innerJoin(ingredients, eq(mealIngredients.ingredientId, ingredients.id))
+      .where(eq(mealIngredients.mealId, existingMeal.id))
+      .orderBy(asc(mealIngredients.id));
+
+    if (targetType === 'composite' && mealItemRows.length === 0) {
+      res.status(400).json({
+        error: 'This meal has no ingredients to move into a composite ingredient.',
+      });
+      return;
+    }
+
+    const computedItems = mealItemRows.map((row) => {
+      const macros = computeIngredientMacros(
+        {
+          id: row.ingredientId,
+          name: row.name,
+          category: row.category,
+          defaultUnit: row.defaultUnit,
+          gramsPerUnit: row.gramsPerUnit,
+          caloriesPer100g: row.caloriesPer100g,
+          proteinPer100g: row.proteinPer100g,
+          fatPer100g: row.fatPer100g,
+          totalCarbsPer100g: row.totalCarbsPer100g,
+          fiberPer100g: row.fiberPer100g,
+        },
+        row.quantity,
+        row.unit
+      );
+      return {
+        ingredientId: row.ingredientId,
+        quantity: row.quantity,
+        unit: normalizeQuantityUnit(row.unit) || 'g',
+        grams: macros.grams,
+        macros,
+      };
+    });
+
+    const totals = sumMacros(computedItems.map((c) => c.macros));
+    if (totals.grams <= 0) {
+      res.status(400).json({
+        error: 'This meal has no weighted ingredients, so per-100g macros cannot be calculated.',
+      });
+      return;
+    }
+
+    const factor = 100 / totals.grams;
+    const caloriesPer100g = roundPrecise(Math.max(0, totals.calories * factor));
+    const proteinPer100g = roundPrecise(Math.max(0, totals.protein * factor));
+    const fatPer100g = roundPrecise(Math.max(0, totals.fat * factor));
+    const totalCarbsPer100g = roundPrecise(Math.max(0, totals.totalCarbs * factor));
+    const fiberPer100g = roundPrecise(
+      Math.max(0, Math.min(totalCarbsPer100g, totals.fiber * factor))
+    );
+    const yieldServings = Math.max(0.5, Math.min(200, roundMacro(existingMeal.servings || 1)));
+    const gramsPerUnit = Math.max(0.1, roundMacro(totals.grams / yieldServings));
+    const servingLabel = `1 serving (${gramsPerUnit} g)`;
+
+    const combinedInstructions = [
+      existingMeal.description?.trim() ?? '',
+      existingMeal.instructions?.trim() ?? '',
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+      .slice(0, 4000);
+
+    const createdId = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(ingredients)
+        .values({
+          createdByUserId: dbUser.id,
+          name: existingMeal.name.slice(0, 90),
+          category,
+          defaultUnit: 'serving',
+          gramsPerUnit,
+          servingLabel,
+          barcode: null,
+          caloriesPer100g,
+          proteinPer100g,
+          fatPer100g,
+          totalCarbsPer100g,
+          fiberPer100g,
+          isGlobal: false,
+          isShared: existingMeal.isShared,
+          isComposite: targetType === 'composite',
+          yieldServings,
+          instructions: combinedInstructions,
+        })
+        .returning({ id: ingredients.id });
+
+      if (targetType === 'composite' && computedItems.length > 0) {
+        await tx.insert(ingredientComponents).values(
+          computedItems.map((item) => ({
+            parentIngredientId: created.id,
+            componentIngredientId: item.ingredientId,
+            quantity: item.quantity,
+            unit: item.unit,
+            grams: item.grams,
+          }))
+        );
+      }
+
+      if (!keepOriginal) {
+        await tx
+          .update(dailyLogs)
+          .set({ mealId: null, ingredientId: created.id })
+          .where(eq(dailyLogs.mealId, existingMeal.id));
+
+        const prefsToMove = await tx
+          .select({
+            userId: userServingPreferences.userId,
+            quantity: userServingPreferences.quantity,
+            unit: userServingPreferences.unit,
+          })
+          .from(userServingPreferences)
+          .where(eq(userServingPreferences.mealId, existingMeal.id));
+
+        if (prefsToMove.length > 0) {
+          await tx
+            .delete(userServingPreferences)
+            .where(eq(userServingPreferences.mealId, existingMeal.id));
+          await tx.insert(userServingPreferences).values(
+            prefsToMove.map((p) => ({
+              userId: p.userId,
+              mealId: null,
+              ingredientId: created.id,
+              quantity: p.quantity,
+              unit: p.unit,
+            }))
+          );
+        }
+
+        await tx.delete(meals).where(eq(meals.id, existingMeal.id));
+      }
+
+      return created.id;
+    });
+
+    const hydrated = await hydrateIngredientForUser(createdId, dbUser);
+
+    logPm2(
+      'INFO',
+      'MEAL',
+      `${keepOriginal ? 'Copied' : 'Moved'} meal "${existingMeal.name}" to ${targetType} ingredient by ${dbUser.email}`,
+      { sourceMealId: existingMeal.id, newIngredientId: createdId, keepOriginal }
+    );
+
+    res.status(201).json({
+      ingredient: hydrated,
+      targetType,
+      removedSourceId: keepOriginal ? null : existingMeal.id,
+      keptSource: keepOriginal,
+    });
+  } catch (error) {
+    console.error('Failed to convert meal:', error);
+    const message = error instanceof Error ? error.message : 'Unable to convert meal.';
+    res.status(500).json({ error: message });
+  }
+});
+
+// Convert/move a Composite Ingredient or Single Ingredient to Meal / Composite / Single Ingredient
+apiRouter.post('/ingredients/:id/convert', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const ingredientId = Number(req.params.id);
+    if (!Number.isInteger(ingredientId) || ingredientId <= 0) {
+      res.status(400).json({ error: 'Invalid ingredient ID.' });
+      return;
+    }
+
+    const rawTarget = String(req.body?.targetType ?? '').trim().toLowerCase();
+    if (rawTarget !== 'meal' && rawTarget !== 'composite' && rawTarget !== 'ingredient') {
+      res
+        .status(400)
+        .json({ error: 'Target type must be "meal", "composite", or "ingredient".' });
+      return;
+    }
+    const targetType = rawTarget as 'meal' | 'composite' | 'ingredient';
+    const keepOriginal = Boolean(req.body?.keepOriginal);
+    const requestedCategory = String(req.body?.category ?? '').trim().slice(0, 40);
+
+    const [existing] = await db
+      .select()
+      .from(ingredients)
+      .where(eq(ingredients.id, ingredientId))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: 'Ingredient not found.' });
+      return;
+    }
+
+    const isOwner =
+      canManageAllIngredients(dbUser.role) ||
+      (!existing.isGlobal && existing.createdByUserId === dbUser.id);
+    if (!isOwner) {
+      res.status(403).json({ error: 'You do not have permission to convert this ingredient.' });
+      return;
+    }
+
+    const isCurrentlyComposite = Boolean(existing.isComposite);
+
+    if (isCurrentlyComposite && targetType === 'composite') {
+      res.status(400).json({ error: 'This item is already a composite ingredient.' });
+      return;
+    }
+    if (!isCurrentlyComposite && targetType === 'ingredient') {
+      res.status(400).json({ error: 'This item is already a single ingredient.' });
+      return;
+    }
+
+    // Case A & B: Composite <-> Single Ingredient
+    if (targetType === 'ingredient' || targetType === 'composite') {
+      const nextIsComposite = targetType === 'composite';
+      const nextCategory = requestedCategory || existing.category;
+
+      if (keepOriginal) {
+        const [created] = await db
+          .insert(ingredients)
+          .values({
+            createdByUserId: dbUser.id,
+            name: existing.name.slice(0, 90),
+            category: nextCategory,
+            defaultUnit: existing.defaultUnit,
+            gramsPerUnit: existing.gramsPerUnit,
+            servingLabel: existing.servingLabel,
+            barcode: null,
+            caloriesPer100g: existing.caloriesPer100g,
+            proteinPer100g: existing.proteinPer100g,
+            fatPer100g: existing.fatPer100g,
+            totalCarbsPer100g: existing.totalCarbsPer100g,
+            fiberPer100g: existing.fiberPer100g,
+            isGlobal: false,
+            isShared: existing.isShared,
+            isComposite: nextIsComposite,
+            yieldServings: Math.max(0.5, existing.yieldServings || 1),
+            instructions: existing.instructions ?? '',
+          })
+          .returning({ id: ingredients.id });
+
+        const hydrated = await hydrateIngredientForUser(created.id, dbUser);
+        logPm2(
+          'INFO',
+          'MEAL',
+          `Copied ingredient "${existing.name}" to ${targetType} by ${dbUser.email}`,
+          { sourceIngredientId: existing.id, newIngredientId: created.id }
+        );
+        res.status(201).json({
+          ingredient: hydrated,
+          targetType,
+          removedSourceId: null,
+          keptSource: true,
+        });
+        return;
+      }
+
+      // In-place conversion preserves all meal links, favorites, logs, and serving prefs
+      await db.transaction(async (tx) => {
+        if (!nextIsComposite) {
+          await tx
+            .delete(ingredientComponents)
+            .where(eq(ingredientComponents.parentIngredientId, existing.id));
+        }
+        await tx
+          .update(ingredients)
+          .set({
+            isComposite: nextIsComposite,
+            category: nextCategory,
+            yieldServings: Math.max(0.5, existing.yieldServings || 1),
+            updatedAt: new Date(),
+          })
+          .where(eq(ingredients.id, existing.id));
+      });
+
+      const hydrated = await hydrateIngredientForUser(existing.id, dbUser);
+      logPm2(
+        'INFO',
+        'MEAL',
+        `Converted ingredient "${existing.name}" to ${targetType} (in-place) by ${dbUser.email}`,
+        { ingredientId: existing.id }
+      );
+      res.status(200).json({
+        ingredient: hydrated,
+        targetType,
+        removedSourceId: null,
+        inPlace: true,
+        keptSource: false,
+      });
+      return;
+    }
+
+    // Case C & D: Ingredient (composite or single) -> Meal
+    const mealCategory = (ALLOWED_MEAL_CATEGORIES as readonly string[]).includes(
+      requestedCategory
+    )
+      ? requestedCategory
+      : 'Lunch';
+
+    if (isCurrentlyComposite) {
+      const compRows = await db
+        .select({
+          componentIngredientId: ingredientComponents.componentIngredientId,
+          quantity: ingredientComponents.quantity,
+          unit: ingredientComponents.unit,
+          grams: ingredientComponents.grams,
+          name: ingredients.name,
+          category: ingredients.category,
+          defaultUnit: ingredients.defaultUnit,
+          gramsPerUnit: ingredients.gramsPerUnit,
+          caloriesPer100g: ingredients.caloriesPer100g,
+          proteinPer100g: ingredients.proteinPer100g,
+          fatPer100g: ingredients.fatPer100g,
+          totalCarbsPer100g: ingredients.totalCarbsPer100g,
+          fiberPer100g: ingredients.fiberPer100g,
+        })
+        .from(ingredientComponents)
+        .innerJoin(
+          ingredients,
+          eq(ingredientComponents.componentIngredientId, ingredients.id)
+        )
+        .where(eq(ingredientComponents.parentIngredientId, existing.id))
+        .orderBy(asc(ingredientComponents.id));
+
+      if (compRows.length === 0) {
+        res.status(400).json({
+          error: 'This composite ingredient has no components to move into a meal.',
+        });
+        return;
+      }
+
+      if (!keepOriginal) {
+        const [mealRefs, parentCompRefs] = await Promise.all([
+          db
+            .select({ mealName: meals.name, ownerId: meals.userId })
+            .from(mealIngredients)
+            .innerJoin(meals, eq(mealIngredients.mealId, meals.id))
+            .where(eq(mealIngredients.ingredientId, existing.id)),
+          db
+            .select({
+              parentName: ingredients.name,
+              ownerId: ingredients.createdByUserId,
+              isGlobal: ingredients.isGlobal,
+            })
+            .from(ingredientComponents)
+            .innerJoin(
+              ingredients,
+              eq(ingredientComponents.parentIngredientId, ingredients.id)
+            )
+            .where(eq(ingredientComponents.componentIngredientId, existing.id)),
+        ]);
+
+        if (mealRefs.length > 0 || parentCompRefs.length > 0) {
+          const ownNames: string[] = [];
+          let otherCount = 0;
+
+          for (const ref of mealRefs) {
+            if (ref.ownerId === dbUser.id) ownNames.push(ref.mealName);
+            else otherCount += 1;
+          }
+          for (const ref of parentCompRefs) {
+            if (!ref.isGlobal && ref.ownerId === dbUser.id) ownNames.push(ref.parentName);
+            else otherCount += 1;
+          }
+
+          const uniqueOwn = [...new Set(ownNames)];
+          const parts: string[] = [];
+          if (uniqueOwn.length > 0) {
+            parts.push(uniqueOwn.slice(0, 4).join(', '));
+          }
+          if (otherCount > 0) {
+            parts.push(`${otherCount} other ${otherCount === 1 ? 'recipe' : 'recipes'}`);
+          }
+
+          res.status(409).json({
+            error: `Cannot remove "${existing.name}" because it is currently used in: ${parts.join(' and ')}. Remove it from those recipes first, or enable "Keep original copy" to create the meal.`,
+          });
+          return;
+        }
+      }
+
+      const computedItems = compRows.map((row) => {
+        const macros = computeIngredientMacros(
+          {
+            id: row.componentIngredientId,
+            name: row.name,
+            category: row.category,
+            defaultUnit: row.defaultUnit,
+            gramsPerUnit: row.gramsPerUnit,
+            caloriesPer100g: row.caloriesPer100g,
+            proteinPer100g: row.proteinPer100g,
+            fatPer100g: row.fatPer100g,
+            totalCarbsPer100g: row.totalCarbsPer100g,
+            fiberPer100g: row.fiberPer100g,
+          },
+          row.quantity,
+          row.unit
+        );
+        return {
+          ingredientId: row.componentIngredientId,
+          quantity: row.quantity,
+          unit: normalizeQuantityUnit(row.unit) || 'g',
+          grams: macros.grams,
+          macros,
+        };
+      });
+
+      const totals = sumMacros(computedItems.map((c) => c.macros));
+      const servings = Math.max(0.5, Math.min(20, roundMacro(existing.yieldServings || 1)));
+
+      const createdMeal = await db.transaction(async (tx) => {
+        const [mealRow] = await tx
+          .insert(meals)
+          .values({
+            userId: dbUser.id,
+            name: existing.name.slice(0, 90),
+            description: '',
+            instructions: (existing.instructions ?? '').slice(0, 4000),
+            imagePath: null,
+            category: mealCategory,
+            servings,
+            isShared: existing.isShared,
+            shareCode: generateShareCode(),
+            totalCalories: totals.calories,
+            totalProtein: totals.protein,
+            totalFat: totals.fat,
+            totalCarbs: totals.totalCarbs,
+            totalFiber: totals.fiber,
+            totalNetCarbs: totals.netCarbs,
+          })
+          .returning();
+
+        await tx.insert(mealIngredients).values(
+          computedItems.map((c) => ({
+            mealId: mealRow.id,
+            ingredientId: c.ingredientId,
+            quantity: c.quantity,
+            unit: c.unit,
+            grams: c.grams,
+          }))
+        );
+
+        if (!keepOriginal) {
+          await tx
+            .update(dailyLogs)
+            .set({ ingredientId: null, mealId: mealRow.id })
+            .where(eq(dailyLogs.ingredientId, existing.id));
+
+          const prefsToMove = await tx
+            .select({
+              userId: userServingPreferences.userId,
+              quantity: userServingPreferences.quantity,
+              unit: userServingPreferences.unit,
+            })
+            .from(userServingPreferences)
+            .where(eq(userServingPreferences.ingredientId, existing.id));
+
+          if (prefsToMove.length > 0) {
+            await tx
+              .delete(userServingPreferences)
+              .where(eq(userServingPreferences.ingredientId, existing.id));
+            await tx.insert(userServingPreferences).values(
+              prefsToMove.map((p) => ({
+                userId: p.userId,
+                mealId: mealRow.id,
+                ingredientId: null,
+                quantity: p.quantity,
+                unit: p.unit,
+              }))
+            );
+          }
+
+          await tx.delete(ingredients).where(eq(ingredients.id, existing.id));
+        }
+
+        return mealRow;
+      });
+
+      const [hydratedMeal] = await hydrateMeals([createdMeal]);
+      logPm2(
+        'INFO',
+        'MEAL',
+        `${keepOriginal ? 'Copied' : 'Moved'} composite ingredient "${existing.name}" to meal by ${dbUser.email}`,
+        { sourceIngredientId: existing.id, newMealId: createdMeal.id, keepOriginal }
+      );
+
+      res.status(201).json({
+        meal: hydratedMeal,
+        targetType: 'meal',
+        removedSourceId: keepOriginal ? null : existing.id,
+        keptSource: keepOriginal,
+      });
+      return;
+    }
+
+    // Case D: Single Ingredient -> Meal (must retain base ingredient since meal references it)
+    const normalizedDefault = normalizeQuantityUnit(existing.defaultUnit);
+    let itemUnit =
+      normalizedDefault && ALLOWED_INGREDIENT_UNITS.has(normalizedDefault)
+        ? normalizedDefault
+        : 'serving';
+    let itemQuantity = itemUnit === 'g' ? Math.max(1, roundMacro(existing.gramsPerUnit || 100)) : 1;
+    let itemMacros = computeIngredientMacros(existing, itemQuantity, itemUnit);
+    if (itemMacros.grams <= 0) {
+      itemUnit = 'g';
+      itemQuantity = 100;
+      itemMacros = computeIngredientMacros(existing, itemQuantity, itemUnit);
+    }
+
+    const createdMeal = await db.transaction(async (tx) => {
+      const [mealRow] = await tx
+        .insert(meals)
+        .values({
+          userId: dbUser.id,
+          name: existing.name.slice(0, 90),
+          description: '',
+          instructions: (existing.instructions ?? '').slice(0, 4000),
+          imagePath: null,
+          category: mealCategory,
+          servings: 1,
+          isShared: existing.isShared,
+          shareCode: generateShareCode(),
+          totalCalories: itemMacros.calories,
+          totalProtein: itemMacros.protein,
+          totalFat: itemMacros.fat,
+          totalCarbs: itemMacros.totalCarbs,
+          totalFiber: itemMacros.fiber,
+          totalNetCarbs: itemMacros.netCarbs,
+        })
+        .returning();
+
+      await tx.insert(mealIngredients).values({
+        mealId: mealRow.id,
+        ingredientId: existing.id,
+        quantity: itemQuantity,
+        unit: itemUnit,
+        grams: itemMacros.grams,
+      });
+
+      return mealRow;
+    });
+
+    const [hydratedMeal] = await hydrateMeals([createdMeal]);
+    logPm2(
+      'INFO',
+      'MEAL',
+      `Created meal from single ingredient "${existing.name}" by ${dbUser.email}`,
+      { sourceIngredientId: existing.id, newMealId: createdMeal.id }
+    );
+
+    res.status(201).json({
+      meal: hydratedMeal,
+      targetType: 'meal',
+      removedSourceId: null,
+      keptSource: true,
+      note: 'The base ingredient stayed in your Ingredients list because the new meal references it.',
+    });
+  } catch (error) {
+    console.error('Failed to convert ingredient:', error);
+    const message = error instanceof Error ? error.message : 'Unable to convert ingredient.';
+    res.status(500).json({ error: message });
+  }
+});
+
 // Per-user serving size preferences for meals & ingredients
 apiRouter.get('/serving-preferences', async (req: AuthRequest, res) => {
   try {

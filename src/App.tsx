@@ -36,6 +36,8 @@ import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import type {
   AccountStats,
   AnalyticsResponse,
+  ConvertFoodResult,
+  ConvertTargetType,
   DailyLogEntry,
   Ingredient,
   IngredientLookupResult,
@@ -760,6 +762,44 @@ export default function App() {
     setActiveTab('today');
   };
 
+  const handleConvertFood = async (payload: {
+    sourceType: 'meal' | 'ingredient';
+    sourceId: number;
+    targetType: ConvertTargetType;
+    category: string;
+    keepOriginal: boolean;
+  }): Promise<ConvertFoodResult> => {
+    const endpoint =
+      payload.sourceType === 'meal'
+        ? `/api/meals/${payload.sourceId}/convert`
+        : `/api/ingredients/${payload.sourceId}/convert`;
+    const res = await authFetch(endpoint, {
+      method: 'POST',
+      body: JSON.stringify({
+        targetType: payload.targetType,
+        category: payload.category,
+        keepOriginal: payload.keepOriginal,
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || 'Unable to convert item.');
+    }
+
+    const [ingRes, mealsRes, sharedRes, prefsRes] = await Promise.all([
+      authFetch('/api/ingredients'),
+      authFetch('/api/meals'),
+      authFetch('/api/meals/shared'),
+      authFetch('/api/serving-preferences'),
+    ]);
+    if (ingRes.ok) setIngredients((await ingRes.json()).ingredients ?? []);
+    if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
+    if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
+    if (prefsRes.ok) setServingPreferences((await prefsRes.json()).preferences ?? []);
+
+    return body as ConvertFoodResult;
+  };
+
   const handleLookupShareCode = async (code: string): Promise<Meal | null> => {
     const res = await authFetch(`/api/meals/share-lookup/${encodeURIComponent(code)}`);
     if (!res.ok) return null;
@@ -1138,6 +1178,7 @@ export default function App() {
               onLogCustom={handleLogCustomFood}
               onSaveServingPreference={handleSaveServingPreference}
               onResetServingPreference={handleResetServingPreference}
+              onConvertFood={handleConvertFood}
               servingPreferences={servingPreferences}
               selectedDate={selectedDate}
               currentUserId={userProfile.id}
@@ -1181,6 +1222,7 @@ export default function App() {
               onLogCustom={handleLogCustomFood}
               onSaveServingPreference={handleSaveServingPreference}
               onResetServingPreference={handleResetServingPreference}
+              onConvertFood={handleConvertFood}
               onSaveIngredient={handleSaveIngredient}
               onToggleFavoriteIngredient={handleToggleFavoriteIngredient}
               onLookupIngredient={handleLookupIngredient}
