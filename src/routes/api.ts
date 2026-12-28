@@ -552,6 +552,13 @@ export async function fetchIngredientComponentsMap(parentIds: number[]) {
       name: string;
       category: string;
       isComposite: boolean;
+      defaultUnit: string;
+      gramsPerUnit: number;
+      caloriesPer100g: number;
+      proteinPer100g: number;
+      fatPer100g: number;
+      totalCarbsPer100g: number;
+      fiberPer100g: number;
       quantity: number;
       unit: string;
       grams: number;
@@ -590,7 +597,8 @@ export async function fetchIngredientComponentsMap(parentIds: number[]) {
       })
       .from(ingredientComponents)
       .innerJoin(ingredients, eq(ingredientComponents.componentIngredientId, ingredients.id))
-      .where(inArray(ingredientComponents.parentIngredientId, uniqueIds));
+      .where(inArray(ingredientComponents.parentIngredientId, uniqueIds))
+      .orderBy(asc(ingredientComponents.id));
 
   let rows;
   try {
@@ -627,6 +635,13 @@ export async function fetchIngredientComponentsMap(parentIds: number[]) {
       name: row.name,
       category: row.category,
       isComposite: Boolean(row.isComposite),
+      defaultUnit: row.defaultUnit,
+      gramsPerUnit: row.gramsPerUnit,
+      caloriesPer100g: row.caloriesPer100g,
+      proteinPer100g: row.proteinPer100g,
+      fatPer100g: row.fatPer100g,
+      totalCarbsPer100g: row.totalCarbsPer100g,
+      fiberPer100g: row.fiberPer100g,
       quantity: row.quantity,
       unit: row.unit,
       grams: macros.grams,
@@ -1006,6 +1021,85 @@ apiRouter.get('/ingredients', async (req: AuthRequest, res) => {
   }
 });
 
+apiRouter.get('/ingredients/:id', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid ingredient ID.' });
+      return;
+    }
+
+    const canManageAll = canManageAllIngredients(dbUser.role);
+    const whereClause = canManageAll
+      ? eq(ingredients.id, id)
+      : and(
+          eq(ingredients.id, id),
+          or(
+            eq(ingredients.isShared, true),
+            eq(ingredients.isGlobal, true),
+            eq(ingredients.createdByUserId, dbUser.id)
+          )
+        );
+
+    const [row] = await db
+      .select({
+        id: ingredients.id,
+        createdByUserId: ingredients.createdByUserId,
+        authorName: users.displayName,
+        name: ingredients.name,
+        category: ingredients.category,
+        defaultUnit: ingredients.defaultUnit,
+        gramsPerUnit: ingredients.gramsPerUnit,
+        servingLabel: ingredients.servingLabel,
+        barcode: ingredients.barcode,
+        caloriesPer100g: ingredients.caloriesPer100g,
+        proteinPer100g: ingredients.proteinPer100g,
+        fatPer100g: ingredients.fatPer100g,
+        totalCarbsPer100g: ingredients.totalCarbsPer100g,
+        fiberPer100g: ingredients.fiberPer100g,
+        isGlobal: ingredients.isGlobal,
+        isShared: ingredients.isShared,
+        isComposite: ingredients.isComposite,
+        yieldServings: ingredients.yieldServings,
+        instructions: ingredients.instructions,
+        createdAt: ingredients.createdAt,
+        updatedAt: ingredients.updatedAt,
+      })
+      .from(ingredients)
+      .leftJoin(users, eq(ingredients.createdByUserId, users.id))
+      .where(whereClause)
+      .limit(1);
+
+    if (!row) {
+      res.status(404).json({ error: 'Ingredient not found.' });
+      return;
+    }
+
+    const [favSet, componentsMap] = await Promise.all([
+      fetchUserFavoriteIds(dbUser.id),
+      row.isComposite ? fetchIngredientComponentsMap([row.id]) : Promise.resolve(new Map()),
+    ]);
+
+    res.json({
+      ingredient: {
+        ...row,
+        isComposite: Boolean(row.isComposite),
+        yieldServings: row.yieldServings ?? 1,
+        instructions: row.instructions ?? '',
+        components: row.isComposite ? componentsMap.get(row.id) ?? [] : [],
+        authorName: row.authorName || (row.isGlobal ? 'SnapCarb' : 'Member'),
+        isFavorite: favSet.has(row.id),
+        isOwner:
+          canManageAll || (!row.isGlobal && row.createdByUserId === dbUser.id),
+      },
+    });
+  } catch (error) {
+    console.error('Failed to fetch ingredient details:', error);
+    res.status(500).json({ error: 'Unable to load ingredient.' });
+  }
+});
+
 function createRequestAbortController(res: import('express').Response) {
   const controller = new AbortController();
   const onClose = () => {
@@ -1151,25 +1245,9 @@ apiRouter.post('/ingredients', async (req: AuthRequest, res) => {
     const markFavorite = Boolean(req.body?.isFavorite);
 
     let created: typeof ingredients.$inferSelect;
-    let components: Array<{
-      id: number;
-      componentIngredientId: number;
-      name: string;
-      category: string;
-      isComposite: boolean;
-      quantity: number;
-      unit: string;
-      grams: number;
-      macros: {
-        grams: number;
-        calories: number;
-        protein: number;
-        fat: number;
-        totalCarbs: number;
-        fiber: number;
-        netCarbs: number;
-      };
-    }> = [];
+    let components: NonNullable<
+      ReturnType<Awaited<ReturnType<typeof fetchIngredientComponentsMap>>['get']>
+    > = [];
 
     if (isComposite) {
       const compositeData = await resolveCompositeIngredientData(dbUser.id, req.body ?? {});
@@ -1318,25 +1396,9 @@ apiRouter.put('/ingredients/:id', async (req: AuthRequest, res) => {
         : existing.isShared;
 
     let updated: typeof ingredients.$inferSelect;
-    let components: Array<{
-      id: number;
-      componentIngredientId: number;
-      name: string;
-      category: string;
-      isComposite: boolean;
-      quantity: number;
-      unit: string;
-      grams: number;
-      macros: {
-        grams: number;
-        calories: number;
-        protein: number;
-        fat: number;
-        totalCarbs: number;
-        fiber: number;
-        netCarbs: number;
-      };
-    }> = [];
+    let components: NonNullable<
+      ReturnType<Awaited<ReturnType<typeof fetchIngredientComponentsMap>>['get']>
+    > = [];
 
     if (nextIsComposite) {
       const compositeData = await resolveCompositeIngredientData(dbUser.id, req.body ?? {}, id);
@@ -1352,16 +1414,27 @@ apiRouter.put('/ingredients/:id', async (req: AuthRequest, res) => {
         .returning();
       updated = row;
 
-      await db.delete(ingredientComponents).where(eq(ingredientComponents.parentIngredientId, id));
-      await db.insert(ingredientComponents).values(
-        compositeData.computedComponents.map((c) => ({
-          parentIngredientId: id,
-          componentIngredientId: c.componentIngredientId,
-          quantity: c.quantity,
-          unit: c.unit,
-          grams: c.grams,
-        }))
-      );
+      const replaceComps = async () => {
+        await db.delete(ingredientComponents).where(eq(ingredientComponents.parentIngredientId, id));
+        await db.insert(ingredientComponents).values(
+          compositeData.computedComponents.map((c) => ({
+            parentIngredientId: id,
+            componentIngredientId: c.componentIngredientId,
+            quantity: c.quantity,
+            unit: c.unit,
+            grams: c.grams,
+          }))
+        );
+      };
+      try {
+        await replaceComps();
+      } catch (err) {
+        if (isPermissionDeniedError(err) && (await tryGrantAppUserPrivileges())) {
+          await replaceComps();
+        } else {
+          throw err;
+        }
+      }
 
       const compMap = await fetchIngredientComponentsMap([id]);
       components = compMap.get(id) ?? [];

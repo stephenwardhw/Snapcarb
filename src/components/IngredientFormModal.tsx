@@ -20,8 +20,10 @@ import {
   roundMacro,
   sumMacros,
 } from '../lib/macros.ts';
+import { authFetch } from '../lib/firebase.ts';
 import type {
   Ingredient,
+  IngredientComponentItem,
   IngredientLookupResult,
   IngredientPayload,
   NutritionLabelResult,
@@ -73,6 +75,74 @@ interface DraftComponent {
   ingredient: Ingredient;
   quantity: number;
   unit: string;
+}
+
+function buildDraftComponent(
+  c: IngredientComponentItem,
+  byId: Map<number, Ingredient>
+): DraftComponent {
+  const compId = Number(c.componentIngredientId);
+  const found = byId.get(compId);
+  if (found) {
+    return {
+      ingredient: found,
+      quantity: Number(c.quantity) > 0 ? Number(c.quantity) : 1,
+      unit: c.unit || found.defaultUnit || 'g',
+    };
+  }
+
+  // Reconstruct a fallback ingredient so saved components are never silently dropped
+  // when missing from the viewer's current availableIngredients array.
+  const grams = Number(c.grams) || Number(c.macros?.grams) || 0;
+  const qty = Number(c.quantity) > 0 ? Number(c.quantity) : 1;
+  const factor = grams > 0 ? 100 / grams : 0;
+  const fallbackUnit = c.defaultUnit || c.unit || 'g';
+  const fallbackGramsPerUnit =
+    c.gramsPerUnit && c.gramsPerUnit > 0
+      ? c.gramsPerUnit
+      : c.unit === 'g'
+        ? 1
+        : grams > 0
+          ? roundMacro(grams / qty)
+          : 1;
+
+  const fallbackIngredient: Ingredient = {
+    id: compId,
+    createdByUserId: null,
+    name: c.name || `Ingredient #${compId}`,
+    category: c.category || 'Packaged / Quick',
+    defaultUnit: fallbackUnit,
+    gramsPerUnit: fallbackGramsPerUnit,
+    caloriesPer100g:
+      typeof c.caloriesPer100g === 'number'
+        ? c.caloriesPer100g
+        : roundMacro((c.macros?.calories ?? 0) * factor),
+    proteinPer100g:
+      typeof c.proteinPer100g === 'number'
+        ? c.proteinPer100g
+        : roundMacro((c.macros?.protein ?? 0) * factor),
+    fatPer100g:
+      typeof c.fatPer100g === 'number'
+        ? c.fatPer100g
+        : roundMacro((c.macros?.fat ?? 0) * factor),
+    totalCarbsPer100g:
+      typeof c.totalCarbsPer100g === 'number'
+        ? c.totalCarbsPer100g
+        : roundMacro((c.macros?.totalCarbs ?? 0) * factor),
+    fiberPer100g:
+      typeof c.fiberPer100g === 'number'
+        ? c.fiberPer100g
+        : roundMacro((c.macros?.fiber ?? 0) * factor),
+    isGlobal: false,
+    isShared: true,
+    isComposite: Boolean(c.isComposite),
+  };
+
+  return {
+    ingredient: fallbackIngredient,
+    quantity: qty,
+    unit: c.unit || fallbackUnit,
+  };
 }
 
 function collectReachableComponentIds(
@@ -207,6 +277,7 @@ export function IngredientFormModal({
   const [compositeUnit, setCompositeUnit] = useState<'piece' | 'serving'>('serving');
   const [instructions, setInstructions] = useState('');
   const [compSearch, setCompSearch] = useState('');
+  const [loadingComponents, setLoadingComponents] = useState(false);
 
   const [lookupQuery, setLookupQuery] = useState('');
   const [lookupBusy, setLookupBusy] = useState(false);
@@ -220,6 +291,9 @@ export function IngredientFormModal({
 
   const labelInputRef = useRef<HTMLInputElement | null>(null);
   const activeLookupAbortRef = useRef<AbortController | null>(null);
+  const userModifiedComponentsRef = useRef(false);
+  const availableIngredientsRef = useRef<Ingredient[]>(availableIngredients);
+  availableIngredientsRef.current = availableIngredients;
 
   const cancelActiveLookup = (showNote = true) => {
     const controller = activeLookupAbortRef.current;
@@ -240,13 +314,18 @@ export function IngredientFormModal({
   useEffect(() => {
     if (!open) {
       cancelActiveLookup(false);
+      setLoadingComponents(false);
       return;
     }
     cancelActiveLookup(false);
+    userModifiedComponentsRef.current = false;
+    setLoadingComponents(false);
     setError(null);
     setInfoNote(null);
     setLookupQuery('');
     setCompSearch('');
+
+    let compFetchController: AbortController | null = null;
 
     if (editingIngredient) {
       setName(editingIngredient.name);
@@ -261,19 +340,47 @@ export function IngredientFormModal({
         setYieldServings(String(editingIngredient.yieldServings || 1));
         setCompositeUnit(editingIngredient.defaultUnit === 'piece' ? 'piece' : 'serving');
         setServingLabel(editingIngredient.servingLabel || '');
-        const byId = new Map(availableIngredients.map((i) => [i.id, i]));
-        const hydratedComps: DraftComponent[] = (editingIngredient.components ?? [])
-          .map((c) => {
-            const found = byId.get(c.componentIngredientId);
-            if (!found) return null;
-            return {
-              ingredient: found,
-              quantity: c.quantity,
-              unit: c.unit,
-            };
+        const byId = new Map(availableIngredientsRef.current.map((i) => [Number(i.id), i]));
+        const initialComps = (editingIngredient.components ?? []).map((c) =>
+          buildDraftComponent(c, byId)
+        );
+        setComponents(initialComps);
+
+        // Fetch the latest saved component list from the server so edits always
+        // recall the authoritative components even if the caller passed a stale or partial object.
+        compFetchController = new AbortController();
+        const signal = compFetchController.signal;
+        setLoadingComponents(initialComps.length === 0);
+        authFetch(`/api/ingredients/${editingIngredient.id}`, { signal })
+          .then(async (res) => {
+            if (!res.ok) return;
+            const data = await res.json();
+            const fresh: Ingredient | undefined = data?.ingredient;
+            if (!fresh || signal.aborted || userModifiedComponentsRef.current) return;
+            if (fresh.isComposite) {
+              const latestById = new Map(
+                availableIngredientsRef.current.map((i) => [Number(i.id), i])
+              );
+              const freshComps = (fresh.components ?? []).map((c) =>
+                buildDraftComponent(c, latestById)
+              );
+              if (freshComps.length > 0 || initialComps.length === 0) {
+                setComponents(freshComps);
+              }
+              setYieldServings(String(fresh.yieldServings || 1));
+              setCompositeUnit(fresh.defaultUnit === 'piece' ? 'piece' : 'serving');
+              setServingLabel(fresh.servingLabel || '');
+              setInstructions(fresh.instructions || '');
+            }
           })
-          .filter((x): x is DraftComponent => x !== null);
-        setComponents(hydratedComps);
+          .catch(() => {
+            // Keep locally hydrated components on transient fetch errors / abort
+          })
+          .finally(() => {
+            if (!signal.aborted) {
+              setLoadingComponents(false);
+            }
+          });
       } else {
         setItemKind('simple');
         setComponents([]);
@@ -342,7 +449,34 @@ export function IngredientFormModal({
         }, 120);
       }
     }
+    return () => {
+      if (compFetchController) {
+        compFetchController.abort();
+      }
+    };
   }, [open, editingIngredient, defaultFavorite, defaultGlobal, canMarkGlobal, initialMode]);
+
+  useEffect(() => {
+    if (!open || !editingIngredient?.isComposite || userModifiedComponentsRef.current) return;
+    if (availableIngredients.length === 0) return;
+    const byId = new Map(availableIngredients.map((i) => [Number(i.id), i]));
+    setComponents((prev) => {
+      if (prev.length === 0) {
+        if (!editingIngredient.components || editingIngredient.components.length === 0) return prev;
+        return editingIngredient.components.map((c) => buildDraftComponent(c, byId));
+      }
+      let changed = false;
+      const upgraded = prev.map((row) => {
+        const match = byId.get(Number(row.ingredient.id));
+        if (match && match !== row.ingredient) {
+          changed = true;
+          return { ...row, ingredient: match };
+        }
+        return row;
+      });
+      return changed ? upgraded : prev;
+    });
+  }, [open, editingIngredient, availableIngredients]);
 
   useEffect(() => {
     return () => {
@@ -410,6 +544,7 @@ export function IngredientFormModal({
   if (!open) return null;
 
   const addComponent = (ing: Ingredient) => {
+    userModifiedComponentsRef.current = true;
     setComponents((prev) => {
       const idx = prev.findIndex((c) => c.ingredient.id === ing.id);
       if (idx >= 0) {
@@ -1036,7 +1171,12 @@ export function IngredientFormModal({
                   <div className="text-xs font-semibold text-[#476355]">
                     Component Ingredients ({components.length})
                   </div>
-                  {components.length === 0 ? (
+                  {loadingComponents && components.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-[#D4E2D7] bg-[#F6FAF7] p-4 text-center text-xs text-[#527062] flex items-center justify-center gap-2">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-[#15803D]" />
+                      <span>Loading saved component ingredients...</span>
+                    </div>
+                  ) : components.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-[#D4E2D7] bg-[#F6FAF7] p-4 text-center text-xs text-[#527062]">
                       Search and add ingredients below to build this composite recipe.
                     </div>
@@ -1071,6 +1211,7 @@ export function IngredientFormModal({
                                 step="any"
                                 value={comp.quantity}
                                 onChange={(e) => {
+                                  userModifiedComponentsRef.current = true;
                                   const val = Number(e.target.value) || 0;
                                   setComponents((prev) =>
                                     prev.map((row, i) =>
@@ -1083,6 +1224,7 @@ export function IngredientFormModal({
                               <select
                                 value={comp.unit}
                                 onChange={(e) => {
+                                  userModifiedComponentsRef.current = true;
                                   const unit = e.target.value;
                                   setComponents((prev) =>
                                     prev.map((row, i) => (i === idx ? { ...row, unit } : row))
@@ -1098,9 +1240,10 @@ export function IngredientFormModal({
                               </select>
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setComponents((prev) => prev.filter((_, i) => i !== idx))
-                                }
+                                onClick={() => {
+                                  userModifiedComponentsRef.current = true;
+                                  setComponents((prev) => prev.filter((_, i) => i !== idx));
+                                }}
                                 aria-label={`Remove ${comp.ingredient.name}`}
                                 className="min-h-[34px] min-w-[34px] rounded-lg flex items-center justify-center text-[#6B8779] hover:text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
                               >
@@ -1361,7 +1504,7 @@ export function IngredientFormModal({
               </button>
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || (loadingComponents && itemKind === 'composite' && components.length === 0)}
                 className="min-h-[42px] px-5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
               >
                 {saving && <Loader2 className="w-4 h-4 animate-spin" />}

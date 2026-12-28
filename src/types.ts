@@ -51,6 +51,13 @@ export interface IngredientComponentItem {
   name: string;
   category: string;
   isComposite?: boolean;
+  defaultUnit?: string;
+  gramsPerUnit?: number;
+  caloriesPer100g?: number;
+  proteinPer100g?: number;
+  fatPer100g?: number;
+  totalCarbsPer100g?: number;
+  fiberPer100g?: number;
   quantity: number;
   unit: string;
   grams: number;
