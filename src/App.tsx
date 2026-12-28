@@ -1134,6 +1134,13 @@ export default function App() {
               onDeleteMeal={handleDeleteMeal}
               onToggleShare={handleToggleShare}
               onLogMealToday={handleQuickLogMeal}
+              onLogIngredient={handleQuickLogIngredient}
+              onLogCustom={handleLogCustomFood}
+              onSaveServingPreference={handleSaveServingPreference}
+              onResetServingPreference={handleResetServingPreference}
+              servingPreferences={servingPreferences}
+              selectedDate={selectedDate}
+              currentUserId={userProfile.id}
               onSaveIngredient={handleSaveIngredient}
               onDeleteIngredient={handleDeleteIngredient}
               onToggleFavoriteIngredient={handleToggleFavoriteIngredient}

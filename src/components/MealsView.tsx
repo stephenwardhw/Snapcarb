@@ -25,10 +25,13 @@ import type {
   IngredientPayload,
   Meal,
   NutritionLabelResult,
+  UserServingPreference,
 } from '../types.ts';
 import { computeIngredientMacros, roundMacro, sumMacros } from '../lib/macros.ts';
 import { compressImageToDataUrl } from '../lib/imageUtils.ts';
 import { IngredientFormModal } from './IngredientFormModal.tsx';
+import { FoodDetailPage } from './FoodDetailPage.tsx';
+import { LogServingModal } from './LogServingModal.tsx';
 import {
   PaginationControls,
   SearchInput,
@@ -78,6 +81,26 @@ interface MealsViewProps {
   onDeleteMeal: (id: number) => Promise<void>;
   onToggleShare: (id: number, isShared: boolean) => Promise<void>;
   onLogMealToday: (meal: Meal) => Promise<void>;
+  onLogIngredient: (ingredient: Ingredient) => Promise<void>;
+  onLogCustom: (payload: {
+    mealId?: number;
+    ingredientId?: number;
+    quantity: number;
+    unit: string;
+    mealSlot: string;
+    logDate: string;
+    notes?: string;
+  }) => Promise<void>;
+  onSaveServingPreference: (payload: {
+    mealId?: number;
+    ingredientId?: number;
+    quantity: number;
+    unit: string;
+  }) => Promise<void>;
+  onResetServingPreference: (target: { mealId?: number; ingredientId?: number }) => Promise<void>;
+  servingPreferences: UserServingPreference[];
+  selectedDate: string;
+  currentUserId: number;
   onSaveIngredient: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
   onDeleteIngredient: (id: number) => Promise<void>;
   onToggleFavoriteIngredient: (id: number, isFavorite: boolean) => Promise<void>;
@@ -110,6 +133,13 @@ export const MealsView: React.FC<MealsViewProps> = ({
   onDeleteMeal,
   onToggleShare,
   onLogMealToday,
+  onLogIngredient,
+  onLogCustom,
+  onSaveServingPreference,
+  onResetServingPreference,
+  servingPreferences,
+  selectedDate,
+  currentUserId,
   onSaveIngredient,
   onDeleteIngredient,
   onToggleFavoriteIngredient,
@@ -159,7 +189,64 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
   const [pantryError, setPantryError] = useState<string | null>(null);
   const [deletingIngId, setDeletingIngId] = useState<number | null>(null);
+  const [detailStack, setDetailStack] = useState<
+    Array<{ kind: 'meal' | 'ingredient'; id: number }>
+  >([]);
+  const [servingModalState, setServingModalState] = useState<{
+    open: boolean;
+    mode: 'log' | 'serving';
+    meal?: Meal;
+    ingredient?: Ingredient;
+  }>({ open: false, mode: 'log' });
   const canManageAll = userRole === 'admin' || userRole === 'creator';
+
+  const mealPrefMap = useMemo(() => {
+    const map = new Map<number, UserServingPreference>();
+    for (const p of servingPreferences) {
+      if (p.mealId !== null) map.set(p.mealId, p);
+    }
+    return map;
+  }, [servingPreferences]);
+
+  const ingPrefMap = useMemo(() => {
+    const map = new Map<number, UserServingPreference>();
+    for (const p of servingPreferences) {
+      if (p.ingredientId !== null) map.set(p.ingredientId, p);
+    }
+    return map;
+  }, [servingPreferences]);
+
+  const logMealWithPref = async (meal: Meal) => {
+    const pref = mealPrefMap.get(meal.id);
+    if (pref) {
+      await onLogCustom({
+        mealId: meal.id,
+        quantity: pref.quantity,
+        unit: pref.unit,
+        mealSlot: ['Breakfast', 'Lunch', 'Dinner', 'Snack'].includes(meal.category)
+          ? meal.category
+          : 'Lunch',
+        logDate: selectedDate,
+      });
+      return;
+    }
+    await onLogMealToday(meal);
+  };
+
+  const logIngredientWithPref = async (ing: Ingredient) => {
+    const pref = ingPrefMap.get(ing.id);
+    if (pref) {
+      await onLogCustom({
+        ingredientId: ing.id,
+        quantity: pref.quantity,
+        unit: pref.unit,
+        mealSlot: 'Snack',
+        logDate: selectedDate,
+      });
+      return;
+    }
+    await onLogIngredient(ing);
+  };
 
   const favCount = useMemo(
     () => ingredients.filter((i) => i.isFavorite).length,
@@ -306,9 +393,11 @@ export const MealsView: React.FC<MealsViewProps> = ({
 
   useEffect(() => {
     if (initialEditMeal) {
+      setDetailStack([]);
       openEditMeal(initialEditMeal);
       onConsumeInitialMeal?.();
     } else if (initialOpenNewMeal) {
+      setDetailStack([]);
       openNewMeal();
       onConsumeInitialMeal?.();
     }
@@ -413,6 +502,112 @@ export const MealsView: React.FC<MealsViewProps> = ({
     setCopiedCode(code);
     setTimeout(() => setCopiedCode(null), 1800);
   };
+
+  const currentDetail = detailStack.length > 0 ? detailStack[detailStack.length - 1] : null;
+  const activeDetailMeal =
+    currentDetail?.kind === 'meal' ? meals.find((m) => m.id === currentDetail.id) : undefined;
+  const activeDetailIngredient =
+    currentDetail?.kind === 'ingredient'
+      ? ingredients.find((i) => i.id === currentDetail.id)
+      : undefined;
+
+  if (!builderOpen && currentDetail) {
+    const prevDetail = detailStack.length > 1 ? detailStack[detailStack.length - 2] : null;
+    const prevLabel = prevDetail
+      ? prevDetail.kind === 'meal'
+        ? `Back to ${meals.find((m) => m.id === prevDetail.id)?.name ?? 'Meal'}`
+        : `Back to ${ingredients.find((i) => i.id === prevDetail.id)?.name ?? 'Ingredient'}`
+      : 'Back to My Meals';
+
+    return (
+      <>
+        <FoodDetailPage
+          key={`${currentDetail.kind}-${currentDetail.id}`}
+          meal={activeDetailMeal}
+          ingredient={activeDetailIngredient}
+          allIngredients={ingredients}
+          currentUserId={currentUserId}
+          userRole={userRole}
+          backLabel={prevLabel}
+          onBack={() => setDetailStack((prev) => prev.slice(0, -1))}
+          onOpenIngredientDetail={(ing) =>
+            setDetailStack((prev) => [...prev, { kind: 'ingredient', id: ing.id }])
+          }
+          onLogMeal={logMealWithPref}
+          onLogIngredient={logIngredientWithPref}
+          onEditMeal={(m) => {
+            setDetailStack([]);
+            openEditMeal(m);
+          }}
+          onEditIngredient={(ing) => {
+            setEditingIng(ing);
+            setIngModalMode(null);
+            setIngModalOpen(true);
+          }}
+          onToggleFavoriteIngredient={onToggleFavoriteIngredient}
+          servingPreference={
+            activeDetailMeal
+              ? mealPrefMap.get(activeDetailMeal.id)
+              : activeDetailIngredient
+                ? ingPrefMap.get(activeDetailIngredient.id)
+                : undefined
+          }
+          onOpenCustomLog={() =>
+            setServingModalState({
+              open: true,
+              mode: 'log',
+              meal: activeDetailMeal,
+              ingredient: activeDetailIngredient,
+            })
+          }
+          onOpenSetServing={() =>
+            setServingModalState({
+              open: true,
+              mode: 'serving',
+              meal: activeDetailMeal,
+              ingredient: activeDetailIngredient,
+            })
+          }
+        />
+
+        <IngredientFormModal
+          open={ingModalOpen}
+          onClose={() => {
+            setIngModalOpen(false);
+            setEditingIng(null);
+            setIngModalMode(null);
+          }}
+          editingIngredient={editingIng}
+          canMarkGlobal={canManageAll}
+          initialMode={ingModalMode}
+          availableIngredients={ingredients}
+          onSave={onSaveIngredient}
+          onLookupIngredient={onLookupIngredient}
+          onLookupBarcode={onLookupBarcode}
+          onParseNutritionLabel={onParseNutritionLabel}
+        />
+
+        <LogServingModal
+          open={servingModalState.open}
+          mode={servingModalState.mode}
+          meal={servingModalState.meal}
+          ingredient={servingModalState.ingredient}
+          preference={
+            servingModalState.meal
+              ? mealPrefMap.get(servingModalState.meal.id)
+              : servingModalState.ingredient
+                ? ingPrefMap.get(servingModalState.ingredient.id)
+                : undefined
+          }
+          defaultDate={selectedDate}
+          onClose={() => setServingModalState((prev) => ({ ...prev, open: false }))}
+          onSavePreference={onSaveServingPreference}
+          onResetPreference={onResetServingPreference}
+          onLogCustom={onLogCustom}
+        />
+      </>
+    );
+  }
 
   if (builderOpen) {
     return (
@@ -1108,22 +1303,31 @@ export const MealsView: React.FC<MealsViewProps> = ({
                   >
                 <div>
                   {hasImg && (
-                    <div className="aspect-video bg-[#EDF5EF] overflow-hidden border-b border-[#EDF5EF]">
+                    <button
+                      type="button"
+                      onClick={() => setDetailStack([{ kind: 'meal', id: meal.id }])}
+                      aria-label={`View details for ${meal.name}`}
+                      className="group w-full aspect-video bg-[#EDF5EF] overflow-hidden border-b border-[#EDF5EF] block text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#15803D]"
+                    >
                       <img
                         src={meal.imagePath!}
                         alt={meal.name}
                         referrerPolicy="no-referrer"
                         onError={() => setFailedImages((prev) => ({ ...prev, [meal.id]: true }))}
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.02]"
                       />
-                    </div>
+                    </button>
                   )}
                   <div className="p-5 pb-3">
                   <div className="flex items-start justify-between gap-3">
                     <div>
-                      <h3 className="font-display text-lg font-bold text-[#132A20]">
+                      <button
+                        type="button"
+                        onClick={() => setDetailStack([{ kind: 'meal', id: meal.id }])}
+                        className="font-display text-lg font-bold text-[#132A20] hover:text-[#15803D] hover:underline text-left cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] rounded-md"
+                      >
                         {meal.name}
-                      </h3>
+                      </button>
                       <p className="text-xs text-[#527062] mt-0.5">
                         {meal.category} · {meal.servings} serving{meal.servings === 1 ? '' : 's'} · {meal.isShared ? 'Shared publicly' : 'Private'}
                       </p>

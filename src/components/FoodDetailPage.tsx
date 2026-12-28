@@ -352,6 +352,7 @@ export const FoodDetailPage: React.FC<FoodDetailPageProps> = ({
             <img
               src={meal.imagePath}
               alt={meal.name}
+              referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
               className="w-full h-full object-cover"
             />
