@@ -59,6 +59,18 @@ const RECIPE_SORT_OPTIONS: readonly SortOption[] = [
   { value: 'cal_desc', label: 'Calories (High–Low)' },
 ];
 
+const INGREDIENT_SORT_OPTIONS: readonly SortOption[] = [
+  { value: 'name_asc', label: 'Name (A–Z)' },
+  { value: 'name_desc', label: 'Name (Z–A)' },
+  { value: 'net_asc', label: 'Net Carbs / 100g (Low–High)' },
+  { value: 'net_desc', label: 'Net Carbs / 100g (High–Low)' },
+  { value: 'carbs_asc', label: 'Total Carbs / 100g (Low–High)' },
+  { value: 'carbs_desc', label: 'Total Carbs / 100g (High–Low)' },
+  { value: 'cal_asc', label: 'Calories / 100g (Low–High)' },
+  { value: 'cal_desc', label: 'Calories / 100g (High–Low)' },
+  { value: 'category_asc', label: 'Category (A–Z)' },
+];
+
 interface DraftMealItem {
   ingredient: Ingredient;
   quantity: number;
@@ -204,12 +216,26 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [togglingShareKey, setTogglingShareKey] = useState<string | null>(null);
 
+  // Studio section tab (recipes showcase vs ingredients manager)
+  const [studioTab, setStudioTab] = useState<'recipes' | 'ingredients'>('recipes');
+
+  // Ingredients manager filters, sort & pagination
+  const [ingSearch, setIngSearch] = useState('');
+  const [ingTypeFilter, setIngTypeFilter] = useState<'all' | 'single' | 'composite'>('all');
+  const [ingScopeFilter, setIngScopeFilter] = useState<'all' | 'mine' | 'shared'>('all');
+  const [ingCategoryFilter, setIngCategoryFilter] = useState('All');
+  const [ingSortValue, setIngSortValue] = useState('name_asc');
+  const [ingPageSize, setIngPageSize] = useState<PageSizeOption>('25');
+  const [ingPage, setIngPage] = useState(1);
+  const [deletingIngId, setDeletingIngId] = useState<number | null>(null);
+
   // Import modal
   const [importOpen, setImportOpen] = useState(false);
   const [importInitialQuery, setImportInitialQuery] = useState('');
 
-  // Composite editor modal
+  // Ingredient / composite editor modal
   const [ingModalOpen, setIngModalOpen] = useState(false);
+  const [ingModalMode, setIngModalMode] = useState<'composite' | null>(null);
   const [editingComposite, setEditingComposite] = useState<Ingredient | null>(null);
 
   // Convert modal
@@ -438,6 +464,64 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
     [filteredRecipes, page, pageSize]
   );
 
+  const ingredientCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const ing of ingredients) {
+      if (ing.category) set.add(ing.category);
+    }
+    return ['All', ...Array.from(set).sort((a, b) => a.localeCompare(b))];
+  }, [ingredients]);
+
+  const filteredManagedIngredients = useMemo(() => {
+    const q = ingSearch.trim().toLowerCase();
+    const list = ingredients.filter((ing) => {
+      if (ingTypeFilter === 'single' && ing.isComposite) return false;
+      if (ingTypeFilter === 'composite' && !ing.isComposite) return false;
+      if (ingScopeFilter === 'mine' && !ing.isOwner) return false;
+      if (ingScopeFilter === 'shared' && !(ing.isShared || ing.isGlobal)) return false;
+      if (ingCategoryFilter !== 'All' && ing.category !== ingCategoryFilter) return false;
+      if (q) {
+        const hay = `${ing.name} ${ing.category} ${ing.barcode || ''} ${ing.authorName || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const net100 = (ing: Ingredient) =>
+      roundMacro(Math.max(0, (Number(ing.totalCarbsPer100g) || 0) - (Number(ing.fiberPer100g) || 0)));
+
+    list.sort((a, b) => {
+      switch (ingSortValue) {
+        case 'name_desc':
+          return b.name.localeCompare(a.name);
+        case 'net_asc':
+          return net100(a) - net100(b) || a.name.localeCompare(b.name);
+        case 'net_desc':
+          return net100(b) - net100(a) || a.name.localeCompare(b.name);
+        case 'carbs_asc':
+          return (Number(a.totalCarbsPer100g) || 0) - (Number(b.totalCarbsPer100g) || 0) || a.name.localeCompare(b.name);
+        case 'carbs_desc':
+          return (Number(b.totalCarbsPer100g) || 0) - (Number(a.totalCarbsPer100g) || 0) || a.name.localeCompare(b.name);
+        case 'cal_asc':
+          return (Number(a.caloriesPer100g) || 0) - (Number(b.caloriesPer100g) || 0) || a.name.localeCompare(b.name);
+        case 'cal_desc':
+          return (Number(b.caloriesPer100g) || 0) - (Number(a.caloriesPer100g) || 0) || a.name.localeCompare(b.name);
+        case 'category_asc':
+          return a.category.localeCompare(b.category) || a.name.localeCompare(b.name);
+        case 'name_asc':
+        default:
+          return a.name.localeCompare(b.name);
+      }
+    });
+
+    return list;
+  }, [ingredients, ingSearch, ingTypeFilter, ingScopeFilter, ingCategoryFilter, ingSortValue]);
+
+  const paginatedIngredients = useMemo(
+    () => paginateList(filteredManagedIngredients, ingPage, ingPageSize),
+    [filteredManagedIngredients, ingPage, ingPageSize]
+  );
+
   const selectedRecipe = useMemo(
     () => allRecipes.find((r) => r.key === selectedRecipeKey) ?? null,
     [allRecipes, selectedRecipeKey]
@@ -564,6 +648,7 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
               onClick={() => {
                 setSelectedRecipeKey(null);
                 setBuilderOpen(false);
+                setStudioTab('recipes');
                 setMobileMenuOpen(false);
               }}
               className="flex items-center gap-2.5 cursor-pointer min-w-0"
@@ -1156,6 +1241,7 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
                             openEditMealBuilder(selectedRecipe.meal);
                           } else if (selectedRecipe.composite) {
                             setEditingComposite(selectedRecipe.composite);
+                            setIngModalMode('composite');
                             setIngModalOpen(true);
                           }
                         }}
@@ -1319,6 +1405,7 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
                       type="button"
                       onClick={() => {
                         setEditingComposite(null);
+                        setIngModalMode('composite');
                         setIngModalOpen(true);
                       }}
                       className="min-h-[44px] px-4 rounded-xl border border-[#D4E2D7] bg-white hover:bg-[#F6FAF7] text-[#132A20] text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
@@ -1340,6 +1427,574 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
               </div>
             </section>
 
+            {/* Studio Section Tabs (Signed-in maintenance: Recipes vs Ingredients) */}
+            {isSignedIn && (
+              <div
+                role="tablist"
+                aria-label="Recipes Studio sections"
+                className="flex items-center gap-2 border-b border-[#E2EBE4] pb-3"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={studioTab === 'recipes'}
+                  onClick={() => setStudioTab('recipes')}
+                  className={`min-h-[42px] px-4 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+                    studioTab === 'recipes'
+                      ? 'bg-[#132A20] text-white'
+                      : 'bg-white border border-[#D4E2D7] text-[#476355] hover:bg-[#EDF5EF] hover:text-[#132A20]'
+                  }`}
+                >
+                  <ChefHat className="w-4 h-4" />
+                  <span>Recipes</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-mono text-xs ${
+                      studioTab === 'recipes'
+                        ? 'bg-white/15 text-white'
+                        : 'bg-[#F6FAF7] text-[#527062]'
+                    }`}
+                  >
+                    {allRecipes.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={studioTab === 'ingredients'}
+                  onClick={() => setStudioTab('ingredients')}
+                  className={`min-h-[42px] px-4 rounded-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors ${
+                    studioTab === 'ingredients'
+                      ? 'bg-[#132A20] text-white'
+                      : 'bg-white border border-[#D4E2D7] text-[#476355] hover:bg-[#EDF5EF] hover:text-[#132A20]'
+                  }`}
+                >
+                  <UtensilsCrossed className="w-4 h-4" />
+                  <span>Ingredients</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-mono text-xs ${
+                      studioTab === 'ingredients'
+                        ? 'bg-white/15 text-white'
+                        : 'bg-[#F6FAF7] text-[#527062]'
+                    }`}
+                  >
+                    {ingredients.length}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {isSignedIn && studioTab === 'ingredients' ? (
+              <section className="space-y-4">
+                <div className="bg-white rounded-3xl border border-[#E2EBE4] p-5 sm:p-6 space-y-4">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h2 className="font-display text-xl font-bold text-[#132A20]">
+                        Manage Ingredients
+                      </h2>
+                      <p className="text-xs sm:text-sm text-[#527062]">
+                        Add, edit, share, convert, or remove single and composite ingredients used across your recipes.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionError(null);
+                          setEditingComposite(null);
+                          setIngModalMode(null);
+                          setIngModalOpen(true);
+                        }}
+                        className="min-h-[40px] px-4 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Plus className="w-4 h-4" />
+                        <span>Add Ingredient</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActionError(null);
+                          setEditingComposite(null);
+                          setIngModalMode('composite');
+                          setIngModalOpen(true);
+                        }}
+                        className="min-h-[40px] px-4 rounded-xl border border-[#A7D7B8] bg-[#EDF5EF] hover:bg-[#DCFCE7] text-[#15803D] text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Layers className="w-4 h-4" />
+                        <span>New Composite</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Ingredients Search, Filter & Sort Toolbar */}
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="relative flex-1 min-w-[220px]">
+                      <Search className="w-4 h-4 text-[#6B8779] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={ingSearch}
+                        onChange={(e) => {
+                          setIngSearch(e.target.value);
+                          setIngPage(1);
+                        }}
+                        placeholder="Search ingredients by name, category, or barcode..."
+                        aria-label="Search ingredients"
+                        className="w-full min-h-[40px] pl-10 pr-8 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] focus:bg-white text-sm focus:outline-none focus:ring-2 focus:ring-[#15803D]"
+                      />
+                      {ingSearch && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIngSearch('');
+                            setIngPage(1);
+                          }}
+                          aria-label="Clear ingredient search"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6B8779] hover:text-[#132A20] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <select
+                      aria-label="Filter ingredients by type"
+                      value={ingTypeFilter}
+                      onChange={(e) => {
+                        setIngTypeFilter(e.target.value as 'all' | 'single' | 'composite');
+                        setIngPage(1);
+                      }}
+                      className="min-h-[40px] px-3 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] text-xs font-semibold text-[#132A20]"
+                    >
+                      <option value="all">All Types</option>
+                      <option value="single">Single Only</option>
+                      <option value="composite">Composite Only</option>
+                    </select>
+
+                    <select
+                      aria-label="Filter ingredients by scope"
+                      value={ingScopeFilter}
+                      onChange={(e) => {
+                        setIngScopeFilter(e.target.value as 'all' | 'mine' | 'shared');
+                        setIngPage(1);
+                      }}
+                      className="min-h-[40px] px-3 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] text-xs font-semibold text-[#132A20]"
+                    >
+                      <option value="all">All Visible</option>
+                      <option value="mine">Created by Me</option>
+                      <option value="shared">Shared Globally</option>
+                    </select>
+
+                    <select
+                      aria-label="Filter ingredients by category"
+                      value={ingCategoryFilter}
+                      onChange={(e) => {
+                        setIngCategoryFilter(e.target.value);
+                        setIngPage(1);
+                      }}
+                      className="min-h-[40px] px-3 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] text-xs font-semibold text-[#132A20]"
+                    >
+                      {ingredientCategories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat === 'All' ? 'All Categories' : cat}
+                        </option>
+                      ))}
+                    </select>
+
+                    <SortSelect
+                      options={INGREDIENT_SORT_OPTIONS}
+                      value={ingSortValue}
+                      onChange={(v) => {
+                        setIngSortValue(v);
+                        setIngPage(1);
+                      }}
+                      label="ingredients"
+                    />
+                  </div>
+
+                  {paginatedIngredients.items.length === 0 ? (
+                    <div className="p-8 rounded-2xl border border-dashed border-[#D4E2D7] text-center space-y-2">
+                      <p className="text-sm font-semibold text-[#132A20]">
+                        No ingredients match your filters.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIngSearch('');
+                          setIngTypeFilter('all');
+                          setIngScopeFilter('all');
+                          setIngCategoryFilter('All');
+                          setIngPage(1);
+                        }}
+                        className="min-h-[36px] px-4 rounded-xl border border-[#D4E2D7] text-xs font-semibold text-[#132A20] hover:bg-[#F6FAF7] cursor-pointer"
+                      >
+                        Clear filters
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Desktop Table */}
+                      <div className="hidden md:block overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="border-b border-[#E2EBE4] text-xs text-[#527062]">
+                              <th className="py-2.5 pr-3 font-semibold">Ingredient</th>
+                              <th className="py-2.5 px-3 font-semibold">Type</th>
+                              <th className="py-2.5 px-3 font-semibold">Category</th>
+                              <th className="py-2.5 px-3 font-semibold text-right">Calories / 100g</th>
+                              <th className="py-2.5 px-3 font-semibold text-right">Total Carbs</th>
+                              <th className="py-2.5 px-3 font-semibold text-right">Net Carbs</th>
+                              <th className="py-2.5 pl-3 font-semibold text-right">Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#EDF5EF]">
+                            {paginatedIngredients.items.map((ing) => {
+                              const isAdmin = userProfile?.role === 'admin';
+                              const canEdit = Boolean(ing.isOwner || isAdmin);
+                              const canToggleShare =
+                                (allowCommunitySharing || isAdmin) &&
+                                canEdit &&
+                                (!ing.isGlobal || isAdmin);
+                              const isSharedFlag = Boolean(ing.isShared || ing.isGlobal);
+                              const net100 = roundMacro(
+                                Math.max(0, (Number(ing.totalCarbsPer100g) || 0) - (Number(ing.fiberPer100g) || 0))
+                              );
+                              return (
+                                <tr key={ing.id} className="hover:bg-[#F6FAF7]/70 transition-colors">
+                                  <td className="py-3 pr-3 min-w-[200px]">
+                                    <div className="text-sm font-semibold text-[#132A20]">
+                                      {ing.name}
+                                    </div>
+                                    <div className="text-xs text-[#527062] mt-0.5">
+                                      1 {ing.defaultUnit} = {roundMacro(ing.gramsPerUnit)}g
+                                      {ing.servingLabel ? ` (${ing.servingLabel})` : ''} ·{' '}
+                                      {ing.isGlobal
+                                        ? 'Global'
+                                        : ing.isOwner
+                                          ? 'Yours'
+                                          : `by ${ing.authorName || 'Member'}`}
+                                    </div>
+                                  </td>
+                                  <td className="py-3 px-3">
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold ${
+                                        ing.isComposite
+                                          ? 'bg-[#EDF5EF] border-[#C9E5D1] text-[#0F5D40]'
+                                          : 'bg-[#F6FAF7] border-[#E2EBE4] text-[#476355]'
+                                      }`}
+                                    >
+                                      {ing.isComposite ? 'Composite' : 'Single'}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-3 text-xs text-[#476355]">
+                                    {ing.category}
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono text-xs text-[#132A20] tabular-nums">
+                                    {roundMacro(ing.caloriesPer100g)} kcal
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono text-xs text-[#476355] tabular-nums">
+                                    {roundMacro(ing.totalCarbsPer100g)} g
+                                  </td>
+                                  <td className="py-3 px-3 text-right font-mono text-xs font-semibold text-[#15803D] tabular-nums">
+                                    {net100} g
+                                  </td>
+                                  <td className="py-3 pl-3">
+                                    <div className="flex items-center justify-end gap-1.5">
+                                      {canToggleShare ? (
+                                        <button
+                                          type="button"
+                                          disabled={togglingShareKey === `ing-${ing.id}`}
+                                          onClick={async () => {
+                                            setActionError(null);
+                                            setTogglingShareKey(`ing-${ing.id}`);
+                                            try {
+                                              await onToggleShareIngredient(ing.id, !isSharedFlag);
+                                            } catch (err) {
+                                              setActionError(
+                                                err instanceof Error
+                                                  ? err.message
+                                                  : 'Unable to update ingredient sharing.'
+                                              );
+                                            } finally {
+                                              setTogglingShareKey(null);
+                                            }
+                                          }}
+                                          aria-label={
+                                            isSharedFlag
+                                              ? `Stop sharing ${ing.name} globally`
+                                              : `Share ${ing.name} globally`
+                                          }
+                                          title={
+                                            isSharedFlag
+                                              ? 'Shared globally (click to make private)'
+                                              : 'Private (click to share globally)'
+                                          }
+                                          className={`min-h-[34px] px-2.5 rounded-lg border inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer disabled:opacity-55 ${
+                                            isSharedFlag
+                                              ? 'border-[#A7D7B8] bg-[#EDF5EF] text-[#15803D] hover:bg-[#DCFCE7]'
+                                              : 'border-[#D4E2D7] bg-white text-[#527062] hover:bg-[#F6FAF7]'
+                                          }`}
+                                        >
+                                          {togglingShareKey === `ing-${ing.id}` ? (
+                                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                          ) : isSharedFlag ? (
+                                            <Globe className="w-3.5 h-3.5" />
+                                          ) : (
+                                            <Lock className="w-3.5 h-3.5" />
+                                          )}
+                                          <span>{isSharedFlag ? 'Shared' : 'Private'}</span>
+                                        </button>
+                                      ) : (
+                                        isSharedFlag && (
+                                          <span
+                                            title="Shared globally"
+                                            className="min-h-[34px] px-2 rounded-lg border border-[#E2EBE4] bg-[#F6FAF7] text-[#15803D] inline-flex items-center gap-1 text-[11px] font-semibold"
+                                          >
+                                            <Globe className="w-3.5 h-3.5" />
+                                            <span>Shared</span>
+                                          </span>
+                                        )
+                                      )}
+                                      {canEdit && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setConvertState({ open: true, ingredient: ing })
+                                            }
+                                            aria-label={`Move or convert ${ing.name}`}
+                                            title="Convert to meal, composite, or single ingredient"
+                                            className="min-h-[34px] min-w-[34px] rounded-lg border border-[#D4E2D7] bg-white hover:bg-[#F6FAF7] text-[#476355] hover:text-[#15803D] flex items-center justify-center cursor-pointer"
+                                          >
+                                            <ArrowRightLeft className="w-3.5 h-3.5" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setActionError(null);
+                                              setEditingComposite(ing);
+                                              setIngModalMode(ing.isComposite ? 'composite' : null);
+                                              setIngModalOpen(true);
+                                            }}
+                                            aria-label={`Edit ${ing.name}`}
+                                            title={`Edit ${ing.name}`}
+                                            className="min-h-[34px] min-w-[34px] rounded-lg border border-[#D4E2D7] bg-white hover:bg-[#F6FAF7] text-[#476355] flex items-center justify-center cursor-pointer"
+                                          >
+                                            <Edit3 className="w-3.5 h-3.5" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={deletingIngId === ing.id}
+                                            onClick={async () => {
+                                              setActionError(null);
+                                              setDeletingIngId(ing.id);
+                                              try {
+                                                await onDeleteIngredient(ing.id);
+                                                setNotice(`Deleted ingredient "${ing.name}".`);
+                                              } catch (err) {
+                                                setActionError(
+                                                  err instanceof Error
+                                                    ? err.message
+                                                    : 'Unable to delete ingredient.'
+                                                );
+                                              } finally {
+                                                setDeletingIngId(null);
+                                              }
+                                            }}
+                                            aria-label={`Delete ${ing.name}`}
+                                            title={`Delete ${ing.name}`}
+                                            className="min-h-[34px] min-w-[34px] rounded-lg border border-[#FECACA] bg-[#FEF2F2] hover:bg-[#FEE2E2] text-[#B91C1C] flex items-center justify-center cursor-pointer disabled:opacity-55"
+                                          >
+                                            {deletingIngId === ing.id ? (
+                                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                            ) : (
+                                              <Trash2 className="w-3.5 h-3.5" />
+                                            )}
+                                          </button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {/* Mobile Cards */}
+                      <div className="md:hidden divide-y divide-[#EDF5EF]">
+                        {paginatedIngredients.items.map((ing) => {
+                          const isAdmin = userProfile?.role === 'admin';
+                          const canEdit = Boolean(ing.isOwner || isAdmin);
+                          const canToggleShare =
+                            (allowCommunitySharing || isAdmin) &&
+                            canEdit &&
+                            (!ing.isGlobal || isAdmin);
+                          const isSharedFlag = Boolean(ing.isShared || ing.isGlobal);
+                          const net100 = roundMacro(
+                            Math.max(0, (Number(ing.totalCarbsPer100g) || 0) - (Number(ing.fiberPer100g) || 0))
+                          );
+                          return (
+                            <div key={ing.id} className="py-3.5 space-y-2.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-sm font-semibold text-[#132A20]">
+                                      {ing.name}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold ${
+                                        ing.isComposite
+                                          ? 'bg-[#EDF5EF] border-[#C9E5D1] text-[#0F5D40]'
+                                          : 'bg-[#F6FAF7] border-[#E2EBE4] text-[#476355]'
+                                      }`}
+                                    >
+                                      {ing.isComposite ? 'Composite' : 'Single'}
+                                    </span>
+                                  </div>
+                                  <p className="text-xs text-[#527062] mt-0.5">
+                                    {ing.category} · 1 {ing.defaultUnit} = {roundMacro(ing.gramsPerUnit)}g ·{' '}
+                                    {ing.isGlobal
+                                      ? 'Global'
+                                      : ing.isOwner
+                                        ? 'Yours'
+                                        : `by ${ing.authorName || 'Member'}`}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-3 gap-2 font-mono tabular-nums text-xs">
+                                <div className="rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] px-2.5 py-1.5">
+                                  <div className="text-[10px] font-sans text-[#527062]">kcal / 100g</div>
+                                  <div className="font-bold text-[#132A20]">
+                                    {roundMacro(ing.caloriesPer100g)}
+                                  </div>
+                                </div>
+                                <div className="rounded-xl bg-[#F6FAF7] border border-[#E2EBE4] px-2.5 py-1.5">
+                                  <div className="text-[10px] font-sans text-[#527062]">Carbs / 100g</div>
+                                  <div className="font-bold text-[#132A20]">
+                                    {roundMacro(ing.totalCarbsPer100g)}g
+                                  </div>
+                                </div>
+                                <div className="rounded-xl bg-[#EDF5EF] border border-[#C9E5D1] px-2.5 py-1.5">
+                                  <div className="text-[10px] font-sans text-[#15803D]">Net / 100g</div>
+                                  <div className="font-bold text-[#15803D]">{net100}g</div>
+                                </div>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {canToggleShare && (
+                                  <button
+                                    type="button"
+                                    disabled={togglingShareKey === `ing-${ing.id}`}
+                                    onClick={async () => {
+                                      setActionError(null);
+                                      setTogglingShareKey(`ing-${ing.id}`);
+                                      try {
+                                        await onToggleShareIngredient(ing.id, !isSharedFlag);
+                                      } catch (err) {
+                                        setActionError(
+                                          err instanceof Error
+                                            ? err.message
+                                            : 'Unable to update ingredient sharing.'
+                                        );
+                                      } finally {
+                                        setTogglingShareKey(null);
+                                      }
+                                    }}
+                                    className={`min-h-[36px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-55 ${
+                                      isSharedFlag
+                                        ? 'border-[#A7D7B8] bg-[#EDF5EF] text-[#15803D]'
+                                        : 'border-[#D4E2D7] bg-white text-[#527062]'
+                                    }`}
+                                  >
+                                    {togglingShareKey === `ing-${ing.id}` ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : isSharedFlag ? (
+                                      <Globe className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Lock className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>{isSharedFlag ? 'Shared' : 'Private'}</span>
+                                  </button>
+                                )}
+                                {canEdit && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setConvertState({ open: true, ingredient: ing })
+                                      }
+                                      className="min-h-[36px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-xs font-semibold text-[#476355] inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <ArrowRightLeft className="w-3.5 h-3.5" />
+                                      <span>Convert</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setActionError(null);
+                                        setEditingComposite(ing);
+                                        setIngModalMode(ing.isComposite ? 'composite' : null);
+                                        setIngModalOpen(true);
+                                      }}
+                                      className="min-h-[36px] px-3 rounded-xl border border-[#D4E2D7] bg-white text-xs font-semibold text-[#132A20] inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                      <span>Edit</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={deletingIngId === ing.id}
+                                      onClick={async () => {
+                                        setActionError(null);
+                                        setDeletingIngId(ing.id);
+                                        try {
+                                          await onDeleteIngredient(ing.id);
+                                          setNotice(`Deleted ingredient "${ing.name}".`);
+                                        } catch (err) {
+                                          setActionError(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Unable to delete ingredient.'
+                                          );
+                                        } finally {
+                                          setDeletingIngId(null);
+                                        }
+                                      }}
+                                      aria-label={`Delete ${ing.name}`}
+                                      className="min-h-[36px] min-w-[36px] rounded-xl border border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] flex items-center justify-center cursor-pointer disabled:opacity-55"
+                                    >
+                                      {deletingIngId === ing.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      )}
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  )}
+
+                  <PaginationControls
+                    totalItems={filteredManagedIngredients.length}
+                    page={paginatedIngredients.safePage}
+                    pageSize={ingPageSize}
+                    onPageChange={setIngPage}
+                    onPageSizeChange={(size) => {
+                      setIngPageSize(size);
+                      setIngPage(1);
+                    }}
+                    label="ingredients"
+                  />
+                </div>
+              </section>
+            ) : (
+            <>
             {/* Search, Filter & Sort Toolbar */}
             <section className="bg-white rounded-2xl border border-[#E2EBE4] p-3.5 flex flex-wrap items-center gap-2.5">
               <div className="relative flex-1 min-w-[220px]">
@@ -1627,6 +2282,7 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
                                     openEditMealBuilder(recipe.meal);
                                   } else if (recipe.composite) {
                                     setEditingComposite(recipe.composite);
+                                    setIngModalMode('composite');
                                     setIngModalOpen(true);
                                   }
                                 }}
@@ -1657,6 +2313,8 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
                   />
                 </div>
               </>
+            )}
+            </>
             )}
           </>
         )}
@@ -1693,10 +2351,11 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
             onClose={() => {
               setIngModalOpen(false);
               setEditingComposite(null);
+              setIngModalMode(null);
             }}
             editingIngredient={editingComposite}
             canMarkGlobal={canManageAll}
-            initialMode="composite"
+            initialMode={ingModalMode}
             availableIngredients={ingredients}
             onSave={onSaveIngredient}
             onLookupIngredient={onLookupIngredient}
