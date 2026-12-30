@@ -5,8 +5,10 @@ import {
   ArrowUpDown,
   ChefHat,
   Edit3,
+  Globe,
   Layers,
   Loader2,
+  Lock,
   Plus,
   Scale,
   SlidersHorizontal,
@@ -83,6 +85,7 @@ interface FoodsCatalogViewProps {
   selectedDate: string;
   currentUserId: number;
   userRole?: string;
+  allowCommunitySharing?: boolean;
   onAddMeal: () => void;
   onEditMeal: (meal: Meal) => void;
   onLogMeal: (meal: Meal) => Promise<void>;
@@ -112,6 +115,8 @@ interface FoodsCatalogViewProps {
   }) => Promise<ConvertFoodResult>;
   onSaveIngredient: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
   onToggleFavoriteIngredient: (id: number, isFavorite: boolean) => Promise<void>;
+  onToggleShareMeal?: (id: number, isShared: boolean) => Promise<void>;
+  onToggleShareIngredient?: (id: number, isShared: boolean) => Promise<void>;
   onLookupIngredient: (query: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
   onLookupBarcode: (code: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
   onParseNutritionLabel: (
@@ -146,6 +151,7 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
   selectedDate,
   currentUserId,
   userRole = 'user',
+  allowCommunitySharing = true,
   onAddMeal,
   onEditMeal,
   onLogMeal,
@@ -156,6 +162,8 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
   onConvertFood,
   onSaveIngredient,
   onToggleFavoriteIngredient,
+  onToggleShareMeal,
+  onToggleShareIngredient,
   onLookupIngredient,
   onLookupBarcode,
   onParseNutritionLabel,
@@ -176,7 +184,37 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
   const [ingModalMode, setIngModalMode] = useState<'composite' | null>(null);
   const [editingIng, setEditingIng] = useState<Ingredient | null>(null);
   const [loggingKey, setLoggingKey] = useState<string | null>(null);
+  const [togglingShareKey, setTogglingShareKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const canToggleShareRow = (row: UnifiedFoodRow): boolean => {
+    const isAdmin = userRole === 'admin';
+    if (!allowCommunitySharing && !isAdmin) return false;
+    if (row.meal) return Boolean(onToggleShareMeal && (row.isOwner || isAdmin));
+    if (row.ingredient) {
+      if (!onToggleShareIngredient) return false;
+      if (row.ingredient.isGlobal && !isAdmin) return false;
+      return Boolean(row.isOwner || isAdmin);
+    }
+    return false;
+  };
+
+  const handleToggleShareRow = async (row: UnifiedFoodRow) => {
+    setActionError(null);
+    setTogglingShareKey(row.key);
+    try {
+      const nextShared = !row.isSharedOrGlobal;
+      if (row.meal && onToggleShareMeal) {
+        await onToggleShareMeal(row.meal.id, nextShared);
+      } else if (row.ingredient && onToggleShareIngredient) {
+        await onToggleShareIngredient(row.ingredient.id, nextShared);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Unable to update sharing.');
+    } finally {
+      setTogglingShareKey(null);
+    }
+  };
   const [detailStack, setDetailStack] = useState<
     Array<{ kind: 'meal' | 'ingredient'; id: number }>
   >([]);
@@ -1083,6 +1121,46 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
                             <SlidersHorizontal className="w-3.5 h-3.5" />
                             <span>Size</span>
                           </button>
+                          {canToggleShareRow(row) ? (
+                            <button
+                              type="button"
+                              disabled={togglingShareKey === row.key}
+                              onClick={() => handleToggleShareRow(row)}
+                              aria-label={
+                                row.isSharedOrGlobal
+                                  ? `Stop sharing ${row.name} globally`
+                                  : `Share ${row.name} globally`
+                              }
+                              title={
+                                row.isSharedOrGlobal
+                                  ? 'Shared globally (click to make private)'
+                                  : 'Private (click to share globally)'
+                              }
+                              className={`min-h-[34px] min-w-[34px] rounded-lg border flex items-center justify-center cursor-pointer disabled:opacity-55 ${
+                                row.isSharedOrGlobal
+                                  ? 'border-[#A7D7B8] bg-[#EDF5EF] text-[#15803D] hover:bg-[#DCFCE7]'
+                                  : 'border-[#D4E2D7] bg-white text-[#527062] hover:bg-[#F6FAF7]'
+                              }`}
+                            >
+                              {togglingShareKey === row.key ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : row.isSharedOrGlobal ? (
+                                <Globe className="w-3.5 h-3.5" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          ) : (
+                            row.isSharedOrGlobal && (
+                              <span
+                                title="Shared globally"
+                                aria-label="Shared globally"
+                                className="min-h-[34px] min-w-[34px] rounded-lg border border-[#E2EBE4] bg-[#F6FAF7] text-[#15803D] inline-flex items-center justify-center"
+                              >
+                                <Globe className="w-3.5 h-3.5" />
+                              </span>
+                            )
+                          )}
                           {row.isOwner && (
                             <button
                               type="button"
@@ -1242,6 +1320,32 @@ export const FoodsCatalogView: React.FC<FoodsCatalogViewProps> = ({
                       <SlidersHorizontal className="w-3.5 h-3.5" />
                       <span>Custom</span>
                     </button>
+                    {canToggleShareRow(row) && (
+                      <button
+                        type="button"
+                        disabled={togglingShareKey === row.key}
+                        onClick={() => handleToggleShareRow(row)}
+                        aria-label={
+                          row.isSharedOrGlobal
+                            ? `Stop sharing ${row.name} globally`
+                            : `Share ${row.name} globally`
+                        }
+                        className={`min-h-[38px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-55 ${
+                          row.isSharedOrGlobal
+                            ? 'border-[#A7D7B8] bg-[#EDF5EF] text-[#15803D] hover:bg-[#DCFCE7]'
+                            : 'border-[#D4E2D7] bg-white text-[#527062] hover:bg-[#F6FAF7]'
+                        }`}
+                      >
+                        {togglingShareKey === row.key ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : row.isSharedOrGlobal ? (
+                          <Globe className="w-3.5 h-3.5" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5" />
+                        )}
+                        <span>{row.isSharedOrGlobal ? 'Shared' : 'Private'}</span>
+                      </button>
+                    )}
                     {row.isOwner && (
                       <button
                         type="button"

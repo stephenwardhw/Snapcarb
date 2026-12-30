@@ -4,6 +4,7 @@ import {
   BarChart3,
   ChefHat,
   KeyRound,
+  Menu,
   Share2,
   ShieldCheck,
   Target,
@@ -36,6 +37,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
   signingIn,
 }) => {
   const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [mode, setMode] = useState<'login' | 'register' | 'forgot' | 'reset'>(
     !hasAdmin && allowRegistration ? 'register' : 'login'
@@ -130,12 +132,17 @@ export const LandingView: React.FC<LandingViewProps> = ({
     <div className="min-h-screen bg-[#F6FAF7] text-[#132A20] flex flex-col">
       {/* Three-Zone Top Bar Contract */}
       <header className="border-b border-[#E2EBE4] bg-white/90 backdrop-blur-md sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8">
           <a
             href="#top"
-            className="font-display text-xl font-bold tracking-tight text-[#132A20] whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2.5 font-display text-xl font-bold tracking-tight text-[#132A20] whitespace-nowrap shrink-0"
           >
-            SnapCarb
+            <img
+              src="/icon.svg"
+              alt="SnapCarb"
+              className="w-8 h-8 rounded-lg shrink-0"
+            />
+            <span>SnapCarb</span>
           </a>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#476355]">
@@ -177,7 +184,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
             </a>
           </nav>
 
-          <div className="shrink-0">
+          <div className="hidden md:block shrink-0">
             <button
               type="button"
               onClick={() => openAuth('login')}
@@ -187,7 +194,83 @@ export const LandingView: React.FC<LandingViewProps> = ({
               Sign In
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={mobileMenuOpen}
+            className="md:hidden min-h-[40px] min-w-[40px] rounded-xl border border-[#E2EBE4] bg-[#F6FAF7] hover:bg-[#EDF5EF] flex items-center justify-center text-[#132A20] cursor-pointer shrink-0"
+          >
+            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
         </div>
+
+        {mobileMenuOpen && (
+          <div
+            role="menu"
+            className="md:hidden border-t border-[#E2EBE4] bg-white px-4 py-3 space-y-1.5 shadow-md"
+          >
+            <a
+              href="/recipes"
+              role="menuitem"
+              onClick={(e) => {
+                setMobileMenuOpen(false);
+                if (onOpenRecipes) {
+                  e.preventDefault();
+                  onOpenRecipes();
+                }
+              }}
+              className="block min-h-[42px] px-3.5 py-2.5 rounded-xl text-sm font-semibold text-[#15803D] bg-[#EDF5EF]"
+            >
+              Recipes
+            </a>
+            <a
+              href="#meals"
+              role="menuitem"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block min-h-[42px] px-3.5 py-2.5 rounded-xl text-sm font-medium text-[#132A20] hover:bg-[#F6FAF7]"
+            >
+              Meal Builder
+            </a>
+            <a
+              href="#sharing"
+              role="menuitem"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block min-h-[42px] px-3.5 py-2.5 rounded-xl text-sm font-medium text-[#132A20] hover:bg-[#F6FAF7]"
+            >
+              Community
+            </a>
+            <a
+              href="#analytics"
+              role="menuitem"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block min-h-[42px] px-3.5 py-2.5 rounded-xl text-sm font-medium text-[#132A20] hover:bg-[#F6FAF7]"
+            >
+              Analytics
+            </a>
+            <a
+              href="#admin"
+              role="menuitem"
+              onClick={() => setMobileMenuOpen(false)}
+              className="block min-h-[42px] px-3.5 py-2.5 rounded-xl text-sm font-medium text-[#132A20] hover:bg-[#F6FAF7]"
+            >
+              Admin Controls
+            </a>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                openAuth('login');
+              }}
+              disabled={signingIn}
+              className="w-full min-h-[44px] mt-1 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+            >
+              Sign In
+            </button>
+          </div>
+        )}
       </header>
 
       <main id="top" className="flex-1">

@@ -1747,6 +1747,94 @@ apiRouter.patch('/ingredients/:id/favorite', async (req: AuthRequest, res) => {
   }
 });
 
+apiRouter.patch('/ingredients/:id/share', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid ingredient ID.' });
+      return;
+    }
+    if (typeof req.body?.isShared !== 'boolean') {
+      res.status(400).json({ error: 'isShared must be a boolean.' });
+      return;
+    }
+
+    const nextShared = req.body.isShared;
+    const isAdmin = dbUser.role === 'admin';
+
+    const [existing] = await db
+      .select()
+      .from(ingredients)
+      .where(eq(ingredients.id, id))
+      .limit(1);
+
+    if (!existing) {
+      res.status(404).json({ error: 'Ingredient not found.' });
+      return;
+    }
+
+    const isOwner = existing.createdByUserId === dbUser.id;
+    if (!isOwner && !isAdmin) {
+      res.status(403).json({ error: 'Only the creator or an administrator can change sharing.' });
+      return;
+    }
+    if (existing.isGlobal && !isAdmin) {
+      res.status(403).json({
+        error: 'Only an administrator can change sharing on global ingredients.',
+      });
+      return;
+    }
+
+    if (nextShared && !isAdmin) {
+      const policyRows = await db
+        .select()
+        .from(systemSettings)
+        .where(eq(systemSettings.key, 'app_policy'))
+        .limit(1);
+      if (policyRows.length > 0) {
+        try {
+          const parsed = JSON.parse(policyRows[0].valueJson);
+          if (parsed.allowCommunitySharing === false) {
+            res.status(403).json({
+              error: 'Community sharing is currently disabled by an administrator.',
+            });
+            return;
+          }
+        } catch {
+          // ignore malformed setting
+        }
+      }
+    }
+
+    const [updated] = await db
+      .update(ingredients)
+      .set({
+        isShared: nextShared,
+        ...(existing.isGlobal && !nextShared
+          ? { isGlobal: false, createdByUserId: existing.createdByUserId ?? dbUser.id }
+          : {}),
+        updatedAt: new Date(),
+      })
+      .where(eq(ingredients.id, id))
+      .returning();
+
+    logPm2('INFO', 'MEAL', `Ingredient share toggled (${updated.isShared}) by ${dbUser.email}`, {
+      ingredientId: id,
+      name: updated.name,
+    });
+    res.json({
+      ingredient: {
+        ...updated,
+        isOwner: updated.createdByUserId === dbUser.id,
+      },
+    });
+  } catch (error) {
+    console.error('Failed to toggle ingredient sharing:', error);
+    res.status(500).json({ error: 'Unable to update ingredient sharing.' });
+  }
+});
+
 apiRouter.delete('/ingredients/:id', async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
@@ -2162,33 +2250,42 @@ apiRouter.put('/meals/:id', async (req: AuthRequest, res) => {
 apiRouter.patch('/meals/:id/share', async (req: AuthRequest, res) => {
   try {
     const dbUser = req.dbUser!;
+    const isAdmin = dbUser.role === 'admin';
     const mealId = Number(req.params.id);
     if (!Number.isInteger(mealId) || mealId <= 0) {
       res.status(400).json({ error: 'Invalid meal ID.' });
       return;
     }
 
-    const policyRows = await db
-      .select()
-      .from(systemSettings)
-      .where(eq(systemSettings.key, 'app_policy'))
-      .limit(1);
-    if (policyRows.length > 0) {
-      try {
-        const parsed = JSON.parse(policyRows[0].valueJson);
-        if (parsed.allowCommunitySharing === false && req.body?.isShared === true) {
-          res.status(403).json({ error: 'Community meal sharing is currently disabled by an administrator.' });
-          return;
+    if (!isAdmin && req.body?.isShared === true) {
+      const policyRows = await db
+        .select()
+        .from(systemSettings)
+        .where(eq(systemSettings.key, 'app_policy'))
+        .limit(1);
+      if (policyRows.length > 0) {
+        try {
+          const parsed = JSON.parse(policyRows[0].valueJson);
+          if (parsed.allowCommunitySharing === false) {
+            res.status(403).json({
+              error: 'Community meal sharing is currently disabled by an administrator.',
+            });
+            return;
+          }
+        } catch {
+          // ignore
         }
-      } catch {
-        // ignore
       }
     }
+
+    const whereCond = isAdmin
+      ? eq(meals.id, mealId)
+      : and(eq(meals.id, mealId), eq(meals.userId, dbUser.id));
 
     const [updated] = await db
       .update(meals)
       .set({ isShared: Boolean(req.body?.isShared), updatedAt: new Date() })
-      .where(and(eq(meals.id, mealId), eq(meals.userId, dbUser.id)))
+      .where(whereCond)
       .returning();
 
     if (!updated) {

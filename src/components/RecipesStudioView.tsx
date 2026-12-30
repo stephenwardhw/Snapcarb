@@ -12,6 +12,7 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Menu,
   Plus,
   Search,
   Star,
@@ -118,6 +119,7 @@ interface RecipesStudioViewProps {
   }) => Promise<void>;
   onDeleteMeal: (id: number) => Promise<void>;
   onToggleShare: (id: number, isShared: boolean) => Promise<void>;
+  onToggleShareIngredient: (id: number, isShared: boolean) => Promise<void>;
   onSaveIngredient: (payload: IngredientPayload, editId?: number) => Promise<Ingredient>;
   onDeleteIngredient: (id: number) => Promise<void>;
   onLookupIngredient: (query: string, signal?: AbortSignal) => Promise<IngredientLookupResult>;
@@ -172,6 +174,7 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
   onSaveMeal,
   onDeleteMeal,
   onToggleShare,
+  onToggleShareIngredient,
   onSaveIngredient,
   onDeleteIngredient,
   onLookupIngredient,
@@ -198,6 +201,8 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [togglingShareKey, setTogglingShareKey] = useState<string | null>(null);
 
   // Import modal
   const [importOpen, setImportOpen] = useState(false);
@@ -559,12 +564,15 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
               onClick={() => {
                 setSelectedRecipeKey(null);
                 setBuilderOpen(false);
+                setMobileMenuOpen(false);
               }}
               className="flex items-center gap-2.5 cursor-pointer min-w-0"
             >
-              <div className="w-9 h-9 rounded-xl bg-[#132A20] text-white flex items-center justify-center shrink-0">
-                <ChefHat className="w-5 h-5" />
-              </div>
+              <img
+                src="/icon.svg"
+                alt="SnapCarb"
+                className="w-9 h-9 rounded-xl shrink-0"
+              />
               <div className="min-w-0 text-left">
                 <div className="font-display text-base sm:text-lg font-bold text-[#132A20] leading-none truncate">
                   SnapCarb Recipes
@@ -576,7 +584,8 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Desktop header actions */}
+          <div className="hidden md:flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={onBackToTracker}
@@ -594,7 +603,7 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
                     setImportInitialQuery(search.trim());
                     setImportOpen(true);
                   }}
-                  className="hidden sm:inline-flex min-h-[38px] px-3.5 rounded-xl bg-[#EDF5EF] hover:bg-[#DCFCE7] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold items-center gap-1.5 cursor-pointer"
+                  className="inline-flex min-h-[38px] px-3.5 rounded-xl bg-[#EDF5EF] hover:bg-[#DCFCE7] border border-[#A7D7B8] text-[#15803D] text-xs font-semibold items-center gap-1.5 cursor-pointer"
                 >
                   <Globe className="w-3.5 h-3.5" />
                   <span>Import from Web</span>
@@ -605,7 +614,7 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
                   className="min-h-[38px] px-3 rounded-xl border border-[#E2EBE4] hover:bg-[#F6FAF7] text-xs font-semibold text-[#476355] inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  <span className="hidden md:inline">Sign Out</span>
+                  <span>Sign Out</span>
                 </button>
               </>
             ) : (
@@ -619,7 +628,80 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
               </button>
             )}
           </div>
+
+          {/* Mobile hamburger button */}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={mobileMenuOpen}
+            className="md:hidden min-h-[40px] min-w-[40px] rounded-xl border border-[#E2EBE4] bg-[#F6FAF7] hover:bg-[#EDF5EF] flex items-center justify-center text-[#132A20] cursor-pointer shrink-0"
+          >
+            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
         </div>
+
+        {mobileMenuOpen && (
+          <div
+            role="menu"
+            className="md:hidden border-t border-[#E2EBE4] bg-white px-4 py-3 space-y-1.5 shadow-md"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                onBackToTracker();
+              }}
+              className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] text-sm font-semibold text-[#132A20] flex items-center gap-2.5 cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" />
+              <span>Back to Tracker</span>
+            </button>
+            {isSignedIn ? (
+              <>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setImportInitialQuery(search.trim());
+                    setImportOpen(true);
+                  }}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#EDF5EF] border border-[#A7D7B8] text-[#15803D] text-sm font-semibold flex items-center gap-2.5 cursor-pointer"
+                >
+                  <Globe className="w-4 h-4 shrink-0" />
+                  <span>Import from Web</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onSignOut();
+                  }}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#E2EBE4] text-sm font-semibold text-[#476355] flex items-center gap-2.5 cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4 shrink-0" />
+                  <span>Sign Out</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  onBackToTracker();
+                }}
+                className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#15803D] text-white text-sm font-semibold flex items-center gap-2.5 cursor-pointer"
+              >
+                <LogIn className="w-4 h-4 shrink-0" />
+                <span>Sign In</span>
+              </button>
+            )}
+          </div>
+        )}
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-6">
@@ -1008,25 +1090,49 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
                     </p>
                   </div>
 
-                  {selectedRecipe.isOwner && (
+                  {(selectedRecipe.isOwner || userProfile?.role === 'admin') && (
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {selectedRecipe.meal && allowCommunitySharing && (
+                      {(allowCommunitySharing || userProfile?.role === 'admin') && (selectedRecipe.meal || selectedRecipe.composite) && (
                         <button
                           type="button"
+                          disabled={togglingShareKey === selectedRecipe.key}
                           onClick={async () => {
-                            await onToggleShare(
-                              selectedRecipe.meal!.id,
-                              !selectedRecipe.meal!.isShared
-                            );
+                            setActionError(null);
+                            setTogglingShareKey(selectedRecipe.key);
+                            try {
+                              if (selectedRecipe.meal) {
+                                await onToggleShare(
+                                  selectedRecipe.meal.id,
+                                  !selectedRecipe.meal.isShared
+                                );
+                              } else if (selectedRecipe.composite) {
+                                await onToggleShareIngredient(
+                                  selectedRecipe.composite.id,
+                                  !(selectedRecipe.composite.isShared || selectedRecipe.composite.isGlobal)
+                                );
+                              }
+                            } catch (err) {
+                              setActionError(
+                                err instanceof Error ? err.message : 'Could not update sharing.'
+                              );
+                            } finally {
+                              setTogglingShareKey(null);
+                            }
                           }}
-                          className="min-h-[40px] px-3.5 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] hover:bg-[#EDF5EF] text-xs font-semibold text-[#132A20] inline-flex items-center gap-1.5 cursor-pointer"
+                          className={`min-h-[40px] px-3.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 ${
+                            selectedRecipe.isShared
+                              ? 'border-[#A7D7B8] bg-[#EDF5EF] text-[#15803D] hover:bg-[#DCFCE7]'
+                              : 'border-[#D4E2D7] bg-[#F6FAF7] text-[#476355] hover:bg-[#EDF5EF]'
+                          }`}
                         >
-                          {selectedRecipe.isShared ? (
+                          {togglingShareKey === selectedRecipe.key ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : selectedRecipe.isShared ? (
                             <Globe className="w-3.5 h-3.5 text-[#15803D]" />
                           ) : (
                             <Lock className="w-3.5 h-3.5 text-[#527062]" />
                           )}
-                          <span>{selectedRecipe.isShared ? 'Public' : 'Private'}</span>
+                          <span>{selectedRecipe.isShared ? 'Shared Globally' : 'Private'}</span>
                         </button>
                       )}
                       <button
@@ -1459,7 +1565,60 @@ export const RecipesStudioView: React.FC<RecipesStudioViewProps> = ({
                             {recipe.perServingCalories} kcal · {recipe.ingredientLines.length} ing
                           </span>
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate max-w-[100px]">{recipe.authorName}</span>
+                            <span className="truncate max-w-[90px]">{recipe.authorName}</span>
+                            {isSignedIn &&
+                              (recipe.isOwner || userProfile?.role === 'admin') &&
+                              (allowCommunitySharing || userProfile?.role === 'admin') &&
+                              (recipe.meal || recipe.composite) && (
+                                <button
+                                  type="button"
+                                  disabled={togglingShareKey === recipe.key}
+                                  onClick={async () => {
+                                    setActionError(null);
+                                    setTogglingShareKey(recipe.key);
+                                    try {
+                                      if (recipe.meal) {
+                                        await onToggleShare(recipe.meal.id, !recipe.meal.isShared);
+                                      } else if (recipe.composite) {
+                                        await onToggleShareIngredient(
+                                          recipe.composite.id,
+                                          !(recipe.composite.isShared || recipe.composite.isGlobal)
+                                        );
+                                      }
+                                    } catch (err) {
+                                      setActionError(
+                                        err instanceof Error ? err.message : 'Could not update sharing.'
+                                      );
+                                    } finally {
+                                      setTogglingShareKey(null);
+                                    }
+                                  }}
+                                  aria-label={
+                                    recipe.isShared
+                                      ? `Stop sharing ${recipe.name} globally`
+                                      : `Share ${recipe.name} globally`
+                                  }
+                                  title={
+                                    recipe.isShared
+                                      ? 'Shared globally (click to make private)'
+                                      : 'Private (click to share globally)'
+                                  }
+                                  className={`min-h-[30px] px-2 rounded-lg border inline-flex items-center gap-1 text-[11px] font-semibold cursor-pointer disabled:opacity-55 ${
+                                    recipe.isShared
+                                      ? 'border-[#A7D7B8] bg-[#EDF5EF] text-[#15803D] hover:bg-[#DCFCE7]'
+                                      : 'border-[#D4E2D7] bg-[#F6FAF7] text-[#527062] hover:bg-[#EDF5EF]'
+                                  }`}
+                                >
+                                  {togglingShareKey === recipe.key ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : recipe.isShared ? (
+                                    <Globe className="w-3 h-3" />
+                                  ) : (
+                                    <Lock className="w-3 h-3" />
+                                  )}
+                                  <span>{recipe.isShared ? 'Shared' : 'Private'}</span>
+                                </button>
+                              )}
                             {recipe.isOwner && (
                               <button
                                 type="button"

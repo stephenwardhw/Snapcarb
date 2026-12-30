@@ -8,10 +8,12 @@ import {
   ChefHat,
   Globe,
   LogOut,
+  Menu,
   Shield,
   Target,
   User,
   UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import {
   auth,
@@ -136,7 +138,7 @@ export default function App() {
   const [analytics, setAnalytics] = useState<AnalyticsResponse | null>(null);
   const [analyticsLoading, setAnalyticsLoading] = useState(false);
 
-  const [avatarFailed, setAvatarFailed] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const loadLogsForDate = useCallback(async (date: string) => {
     setLogsLoading(true);
@@ -531,14 +533,16 @@ export default function App() {
       method: 'PATCH',
       body: JSON.stringify({ isShared }),
     });
-    if (res.ok) {
-      const [mealsRes, sharedRes] = await Promise.all([
-        authFetch('/api/meals'),
-        authFetch('/api/meals/shared'),
-      ]);
-      if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
-      if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || 'Could not update meal sharing.');
     }
+    const [mealsRes, sharedRes] = await Promise.all([
+      authFetch('/api/meals'),
+      authFetch('/api/meals/shared'),
+    ]);
+    if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
+    if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
   };
 
   const handleCreateIngredient = async (payload: IngredientPayload): Promise<Ingredient> => {
@@ -609,6 +613,37 @@ export default function App() {
       );
       const body = await res.json().catch(() => ({}));
       throw new Error(body.error || 'Could not update favorite status.');
+    }
+  };
+
+  const handleToggleShareIngredient = async (
+    id: number,
+    isShared: boolean
+  ): Promise<void> => {
+    const previous = ingredients;
+    setIngredients((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              isShared,
+              isGlobal: item.isGlobal && !isShared ? false : item.isGlobal,
+            }
+          : item
+      )
+    );
+    const res = await authFetch(`/api/ingredients/${id}/share`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isShared }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setIngredients(previous);
+      throw new Error(body.error || 'Could not update ingredient sharing.');
+    }
+    const ingRes = await authFetch('/api/ingredients');
+    if (ingRes.ok) {
+      setIngredients((await ingRes.json()).ingredients ?? []);
     }
   };
 
@@ -970,6 +1005,7 @@ export default function App() {
         onSaveMeal={handleSaveMeal}
         onDeleteMeal={handleDeleteMeal}
         onToggleShare={handleToggleShare}
+        onToggleShareIngredient={handleToggleShareIngredient}
         onSaveIngredient={handleSaveIngredient}
         onDeleteIngredient={handleDeleteIngredient}
         onLookupIngredient={handleLookupIngredient}
@@ -1051,9 +1087,11 @@ export default function App() {
       <div className="min-h-screen bg-[#F6FAF7] text-[#132A20]">
         <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[#E2EBE4] px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#132A20] text-white flex items-center justify-center shrink-0">
-              <Shield className="w-4 h-4" />
-            </div>
+            <img
+              src="/icon.svg"
+              alt="SnapCarb"
+              className="w-9 h-9 rounded-xl shrink-0"
+            />
             <div className="min-w-0">
               <div className="font-display text-base sm:text-lg font-bold text-[#132A20] leading-none truncate">
                 SnapCarb Admin
@@ -1152,19 +1190,11 @@ export default function App() {
       <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 bg-white border-r border-[#E2EBE4] p-5 justify-between">
         <div className="space-y-6">
           <div className="flex items-center gap-3 px-2">
-            {!avatarFailed ? (
-              <img
-                src="/src/assets/images/avatar_chef_badge_1797274290023.jpg"
-                alt="SnapCarb mascot"
-                referrerPolicy="no-referrer"
-                onError={() => setAvatarFailed(true)}
-                className="w-10 h-10 rounded-xl object-cover border border-[#E2EBE4]"
-              />
-            ) : (
-              <div className="w-10 h-10 rounded-xl bg-[#EDF5EF] text-[#15803D] flex items-center justify-center">
-                <ChefHat className="w-5 h-5" />
-              </div>
-            )}
+            <img
+              src="/icon.svg"
+              alt="SnapCarb"
+              className="w-10 h-10 rounded-xl shrink-0"
+            />
             <div>
               <div className="font-display text-lg font-bold text-[#132A20] leading-none">
                 SnapCarb
@@ -1245,60 +1275,118 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-        {/* Mobile Top Bar (compact <=52px) */}
-        <header className="lg:hidden sticky top-0 z-30 h-[52px] bg-white/95 backdrop-blur-md border-b border-[#E2EBE4] px-4 flex items-center justify-between gap-4">
-          <div className="flex items-baseline gap-2 min-w-0">
+        {/* Mobile Top Bar (compact <=52px) with SnapCarb icon and hamburger menu */}
+        <header className="lg:hidden sticky top-0 z-30 h-[52px] bg-white/95 backdrop-blur-md border-b border-[#E2EBE4] px-4 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileMenuOpen(false);
+              setActiveTab('today');
+            }}
+            className="flex items-center gap-2 min-w-0 cursor-pointer"
+          >
+            <img
+              src="/icon.svg"
+              alt="SnapCarb"
+              className="w-7 h-7 rounded-lg shrink-0"
+            />
             <span className="font-display text-lg font-bold text-[#132A20] whitespace-nowrap">
               SnapCarb
             </span>
             <span className="font-mono text-[11px] font-medium text-[#527062] whitespace-nowrap">
               v{__APP_VERSION__}
             </span>
-          </div>
-          <div className="flex items-center gap-2">
-            <PWAInstallButton compact />
-            <a
-              href="/recipes"
-              onClick={(e) => {
-                e.preventDefault();
-                navigateTo('/recipes');
-              }}
-              className="min-h-[38px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 bg-[#EDF5EF] text-[#15803D] hover:bg-[#DCFCE7]"
-            >
-              <BookOpen className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Recipes</span>
-            </a>
-            {isAdmin && (
-              <a
-                href="/admin"
-                className="min-h-[38px] px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1 bg-[#F6FAF7] text-[#476355] hover:bg-[#EDF5EF] hover:text-[#132A20]"
-              >
-                <Shield className="w-3.5 h-3.5" />
-                <span>Admin</span>
-              </a>
-            )}
-            <button
-              type="button"
-              onClick={() => setActiveTab('profile')}
-              aria-label="Profile"
-              className={`min-h-[38px] min-w-[38px] rounded-lg border flex items-center justify-center cursor-pointer ${
-                activeTab === 'profile'
-                  ? 'border-[#132A20] bg-[#132A20] text-white'
-                  : 'border-[#E2EBE4] text-[#476355] hover:bg-[#F6FAF7]'
-              }`}
-            >
-              <User className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              aria-label="Sign out"
-              className="min-h-[38px] min-w-[38px] rounded-lg border border-[#E2EBE4] flex items-center justify-center text-[#476355] cursor-pointer"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen((prev) => !prev)}
+            aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+            aria-expanded={mobileMenuOpen}
+            className="min-h-[38px] min-w-[38px] rounded-xl border border-[#E2EBE4] bg-[#F6FAF7] hover:bg-[#EDF5EF] flex items-center justify-center text-[#132A20] cursor-pointer shrink-0"
+          >
+            {mobileMenuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+          </button>
         </header>
+
+        {mobileMenuOpen && (
+          <>
+            <div
+              className="lg:hidden fixed inset-0 top-[52px] z-40 bg-black/25 backdrop-blur-[1px]"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-hidden="true"
+            />
+            <div
+              role="menu"
+              aria-label="Top menu"
+              className="lg:hidden fixed top-[52px] right-0 left-0 z-50 bg-white border-b border-[#E2EBE4] shadow-lg p-3 space-y-1.5"
+            >
+              <div className="px-3 py-2 border-b border-[#EDF5EF]">
+                <div className="text-sm font-semibold text-[#132A20] truncate">
+                  {userProfile.displayName}
+                </div>
+                <div className="text-xs text-[#527062] truncate">
+                  {userProfile.email} · {userProfile.role === 'admin' ? 'Admin' : userProfile.role === 'creator' ? 'Creator' : 'Member'}
+                </div>
+              </div>
+              <a
+                href="/recipes"
+                role="menuitem"
+                onClick={(e) => {
+                  e.preventDefault();
+                  setMobileMenuOpen(false);
+                  navigateTo('/recipes');
+                }}
+                className="w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-semibold text-[#15803D] bg-[#EDF5EF] hover:bg-[#DCFCE7]"
+              >
+                <BookOpen className="w-4 h-4 shrink-0" />
+                <span>Recipes Studio</span>
+              </a>
+              {isAdmin && (
+                <a
+                  href="/admin"
+                  role="menuitem"
+                  onClick={() => setMobileMenuOpen(false)}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-semibold text-[#132A20] hover:bg-[#F6FAF7]"
+                >
+                  <Shield className="w-4 h-4 shrink-0 text-[#527062]" />
+                  <span>Admin Console</span>
+                </a>
+              )}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setActiveTab('profile');
+                }}
+                className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-semibold cursor-pointer ${
+                  activeTab === 'profile'
+                    ? 'bg-[#132A20] text-white'
+                    : 'text-[#132A20] hover:bg-[#F6FAF7]'
+                }`}
+              >
+                <User className="w-4 h-4 shrink-0" />
+                <span>Profile &amp; Account</span>
+              </button>
+              <div className="pt-1">
+                <PWAInstallButton className="w-full" />
+              </div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  handleSignOut();
+                }}
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#E2EBE4] hover:bg-[#F6FAF7] flex items-center gap-3 text-sm font-semibold text-[#476355] cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 shrink-0" />
+                <span>Sign Out</span>
+              </button>
+            </div>
+          </>
+        )}
 
         <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-6 pb-24 lg:pb-10 space-y-6">
           {announcement && (
@@ -1340,6 +1428,7 @@ export default function App() {
               onSaveMeal={handleSaveMeal}
               onDeleteMeal={handleDeleteMeal}
               onToggleShare={handleToggleShare}
+              onToggleShareIngredient={handleToggleShareIngredient}
               onLogMealToday={handleQuickLogMeal}
               onLogIngredient={handleQuickLogIngredient}
               onLogCustom={handleLogCustomFood}
@@ -1374,6 +1463,7 @@ export default function App() {
               selectedDate={selectedDate}
               currentUserId={userProfile.id}
               userRole={userProfile.role}
+              allowCommunitySharing={allowCommunitySharing}
               onAddMeal={() => {
                 setPendingEditMeal(null);
                 setPendingOpenNewMeal(true);
@@ -1392,6 +1482,8 @@ export default function App() {
               onConvertFood={handleConvertFood}
               onSaveIngredient={handleSaveIngredient}
               onToggleFavoriteIngredient={handleToggleFavoriteIngredient}
+              onToggleShareMeal={handleToggleShare}
+              onToggleShareIngredient={handleToggleShareIngredient}
               onLookupIngredient={handleLookupIngredient}
               onLookupBarcode={handleLookupBarcode}
               onParseNutritionLabel={handleParseNutritionLabel}

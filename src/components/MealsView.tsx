@@ -84,6 +84,7 @@ interface MealsViewProps {
   }) => Promise<void>;
   onDeleteMeal: (id: number) => Promise<void>;
   onToggleShare: (id: number, isShared: boolean) => Promise<void>;
+  onToggleShareIngredient: (id: number, isShared: boolean) => Promise<void>;
   onLogMealToday: (meal: Meal) => Promise<void>;
   onLogIngredient: (ingredient: Ingredient) => Promise<void>;
   onLogCustom: (payload: {
@@ -143,6 +144,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
   onSaveMeal,
   onDeleteMeal,
   onToggleShare,
+  onToggleShareIngredient,
   onLogMealToday,
   onLogIngredient,
   onLogCustom,
@@ -173,6 +175,7 @@ export const MealsView: React.FC<MealsViewProps> = ({
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [failedImages, setFailedImages] = useState<Record<number, boolean>>({});
   const [expandedInstructions, setExpandedInstructions] = useState<Record<number, boolean>>({});
+  const [togglingShareKey, setTogglingShareKey] = useState<string | null>(null);
   const mealPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [category, setCategory] = useState<string>('Lunch');
   const [servings, setServings] = useState<string>('1');
@@ -1164,6 +1167,55 @@ export const MealsView: React.FC<MealsViewProps> = ({
                       </button>
 
                       <div className="flex items-center gap-1 shrink-0">
+                        {(ing.isOwner || userRole === 'admin') &&
+                          (allowCommunitySharing || userRole === 'admin') &&
+                          (!ing.isGlobal || userRole === 'admin') && (
+                            <button
+                              type="button"
+                              disabled={togglingShareKey === `ing-${ing.id}`}
+                              onClick={async () => {
+                                setPantryError(null);
+                                setTogglingShareKey(`ing-${ing.id}`);
+                                try {
+                                  await onToggleShareIngredient(
+                                    ing.id,
+                                    !(ing.isShared || ing.isGlobal)
+                                  );
+                                } catch (err) {
+                                  setPantryError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Unable to update ingredient sharing.'
+                                  );
+                                } finally {
+                                  setTogglingShareKey(null);
+                                }
+                              }}
+                              aria-label={
+                                ing.isShared || ing.isGlobal
+                                  ? `Stop sharing ${ing.name} globally`
+                                  : `Share ${ing.name} globally`
+                              }
+                              title={
+                                ing.isShared || ing.isGlobal
+                                  ? 'Shared globally (click to make private)'
+                                  : 'Private (click to share globally)'
+                              }
+                              className={`min-h-[34px] min-w-[34px] rounded-lg border flex items-center justify-center cursor-pointer disabled:opacity-50 ${
+                                ing.isShared || ing.isGlobal
+                                  ? 'border-[#A7D7B8] bg-[#EDF5EF] text-[#15803D] hover:bg-[#DCFCE7]'
+                                  : 'border-[#D4E2D7] bg-white text-[#6B8779] hover:bg-[#F6FAF7]'
+                              }`}
+                            >
+                              {togglingShareKey === `ing-${ing.id}` ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : ing.isShared || ing.isGlobal ? (
+                                <Globe className="w-3.5 h-3.5" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          )}
                         {ing.isOwner && (
                           <>
                             <button
@@ -1479,23 +1531,47 @@ export const MealsView: React.FC<MealsViewProps> = ({
                   </button>
 
                   <div className="flex items-center gap-1.5">
-                    {allowCommunitySharing && (
+                    {(allowCommunitySharing || userRole === 'admin') && (
                       <button
                         type="button"
-                        onClick={() => onToggleShare(meal.id, !meal.isShared)}
-                        className="min-h-[40px] px-3 rounded-xl border border-[#D4E2D7] bg-[#F6FAF7] hover:bg-[#E5EFE8] text-xs font-semibold text-[#132A20] inline-flex items-center gap-1.5 cursor-pointer"
+                        disabled={togglingShareKey === `meal-${meal.id}`}
+                        onClick={async () => {
+                          setConvertNotice(null);
+                          setTogglingShareKey(`meal-${meal.id}`);
+                          try {
+                            await onToggleShare(meal.id, !meal.isShared);
+                          } catch (err) {
+                            setConvertNotice(
+                              err instanceof Error ? err.message : 'Unable to update sharing.'
+                            );
+                          } finally {
+                            setTogglingShareKey(null);
+                          }
+                        }}
+                        aria-label={
+                          meal.isShared
+                            ? `Stop sharing ${meal.name} globally`
+                            : `Share ${meal.name} globally`
+                        }
+                        title={
+                          meal.isShared
+                            ? 'Shared globally (click to make private)'
+                            : 'Private (click to share globally)'
+                        }
+                        className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-55 ${
+                          meal.isShared
+                            ? 'border-[#A7D7B8] bg-[#EDF5EF] text-[#15803D] hover:bg-[#DCFCE7]'
+                            : 'border-[#D4E2D7] bg-[#F6FAF7] text-[#476355] hover:bg-[#E5EFE8]'
+                        }`}
                       >
-                        {meal.isShared ? (
-                          <>
-                            <Globe className="w-3.5 h-3.5 text-[#15803D]" />
-                            <span>Shared</span>
-                          </>
+                        {togglingShareKey === `meal-${meal.id}` ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : meal.isShared ? (
+                          <Globe className="w-3.5 h-3.5 text-[#15803D]" />
                         ) : (
-                          <>
-                            <Lock className="w-3.5 h-3.5 text-[#527062]" />
-                            <span>Share</span>
-                          </>
+                          <Lock className="w-3.5 h-3.5 text-[#527062]" />
                         )}
+                        <span>{meal.isShared ? 'Shared' : 'Private'}</span>
                       </button>
                     )}
                     <button
