@@ -19,6 +19,7 @@ interface LandingViewProps {
   onLocalLogin: (email: string, password: string) => Promise<void>;
   onLocalRegister: (email: string, password: string, displayName: string) => Promise<void>;
   onGoogleSignIn: () => Promise<void>;
+  onOpenRecipes?: () => void;
   authError: string | null;
   signingIn: boolean;
 }
@@ -30,6 +31,7 @@ export const LandingView: React.FC<LandingViewProps> = ({
   onLocalLogin,
   onLocalRegister,
   onGoogleSignIn,
+  onOpenRecipes,
   authError,
   signingIn,
 }) => {
@@ -138,6 +140,18 @@ export const LandingView: React.FC<LandingViewProps> = ({
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#476355]">
             <a
+              href="/recipes"
+              onClick={(e) => {
+                if (onOpenRecipes) {
+                  e.preventDefault();
+                  onOpenRecipes();
+                }
+              }}
+              className="text-[#15803D] font-semibold hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
+            >
+              Recipes
+            </a>
+            <a
               href="#meals"
               className="hover:text-[#132A20] hover:underline underline-offset-4 transition-colors whitespace-nowrap shrink-0"
             >
@@ -219,6 +233,19 @@ export const LandingView: React.FC<LandingViewProps> = ({
                     Create Account
                   </button>
                 )}
+                <a
+                  href="/recipes"
+                  onClick={(e) => {
+                    if (onOpenRecipes) {
+                      e.preventDefault();
+                      onOpenRecipes();
+                    }
+                  }}
+                  className="min-h-[48px] px-5 py-3 rounded-xl border border-[#D4E2D7] bg-white hover:bg-[#EDF5EF] text-[#132A20] font-semibold text-sm inline-flex items-center gap-2 transition-colors"
+                >
+                  <ChefHat className="w-4 h-4 text-[#15803D]" />
+                  <span>Browse Recipes</span>
+                </a>
                 <PWAInstallButton className="min-h-[48px]" />
               </div>
               <p className="mt-3 text-xs text-[#527062]">

@@ -263,6 +263,74 @@ export interface ConvertFoodResult {
   note?: string;
 }
 
+export interface PublicRecipeIngredientLine {
+  name: string;
+  quantity: number;
+  unit: string;
+  grams: number;
+  isComposite?: boolean;
+}
+
+export interface PublicRecipeItem {
+  key: string;
+  id: number;
+  kind: 'meal' | 'composite';
+  name: string;
+  description: string;
+  category: string;
+  servings: number;
+  imagePath: string | null;
+  instructions: string;
+  authorName: string;
+  isFeatured: boolean;
+  totalGrams: number;
+  perServingCalories: number;
+  perServingNetCarbs: number;
+  perServingTotalCarbs: number;
+  perServingFiber: number;
+  perServingProtein: number;
+  perServingFat: number;
+  ingredients: PublicRecipeIngredientLine[];
+  createdAt?: string;
+}
+
+export interface ExternalRecipeSearchResult {
+  title: string;
+  url: string;
+  sourceDomain: string;
+  description: string;
+  servingsHint?: number;
+  netCarbsHint?: string;
+}
+
+export interface ImportedRecipeIngredientDraft {
+  name: string;
+  rawLine: string;
+  quantity: number;
+  unit: string;
+  category: string;
+  gramsPerUnit: number;
+  caloriesPer100g: number;
+  proteinPer100g: number;
+  fatPer100g: number;
+  totalCarbsPer100g: number;
+  fiberPer100g: number;
+  matchedIngredientId: number | null;
+  matchedIngredientName: string | null;
+}
+
+export interface ImportedRecipeDraft {
+  name: string;
+  description: string;
+  category: 'Breakfast' | 'Lunch' | 'Dinner' | 'Snack' | 'Dessert';
+  servings: number;
+  instructions: string;
+  sourceUrl: string | null;
+  sourceDomain: string | null;
+  imageDataUrl: string | null;
+  ingredients: ImportedRecipeIngredientDraft[];
+}
+
 export interface DailyLogEntry {
   id: number;
   userId: number;

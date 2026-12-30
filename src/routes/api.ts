@@ -46,6 +46,11 @@ import {
   lookupIngredientMacros,
   parseNutritionLabelImage,
 } from '../lib/nutritionLookup.ts';
+import {
+  importRecipeFromText,
+  importRecipeFromUrl,
+  searchExternalRecipes,
+} from '../lib/recipeImport.ts';
 
 export const apiRouter = Router();
 
@@ -81,6 +86,150 @@ apiRouter.get('/health', (_req, res) => {
     version: appVersion,
     timestamp: new Date().toISOString(),
   });
+});
+
+// Public read-only showcase of shared recipes (meals + composite recipes). No PII exposed.
+apiRouter.get('/public/recipes', async (req, res) => {
+  try {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const categoryFilter =
+      typeof req.query.category === 'string' ? req.query.category.trim() : '';
+
+    const [sharedMealRows, sharedCompositeRows] = await Promise.all([
+      db
+        .select()
+        .from(meals)
+        .where(eq(meals.isShared, true))
+        .orderBy(desc(meals.isFeatured), desc(meals.updatedAt))
+        .limit(200),
+      db
+        .select({
+          id: ingredients.id,
+          createdByUserId: ingredients.createdByUserId,
+          authorName: users.displayName,
+          name: ingredients.name,
+          category: ingredients.category,
+          defaultUnit: ingredients.defaultUnit,
+          gramsPerUnit: ingredients.gramsPerUnit,
+          caloriesPer100g: ingredients.caloriesPer100g,
+          proteinPer100g: ingredients.proteinPer100g,
+          fatPer100g: ingredients.fatPer100g,
+          totalCarbsPer100g: ingredients.totalCarbsPer100g,
+          fiberPer100g: ingredients.fiberPer100g,
+          isGlobal: ingredients.isGlobal,
+          yieldServings: ingredients.yieldServings,
+          instructions: ingredients.instructions,
+          createdAt: ingredients.createdAt,
+        })
+        .from(ingredients)
+        .leftJoin(users, eq(ingredients.createdByUserId, users.id))
+        .where(
+          and(
+            eq(ingredients.isComposite, true),
+            or(eq(ingredients.isShared, true), eq(ingredients.isGlobal, true))
+          )
+        )
+        .orderBy(asc(ingredients.name))
+        .limit(200),
+    ]);
+
+    const hydratedMeals = await hydrateMeals(sharedMealRows);
+    const compMap = await fetchIngredientComponentsMap(sharedCompositeRows.map((c) => c.id));
+
+    const publicMeals = hydratedMeals.map((m) => {
+      const servings = Math.max(0.5, Number(m.servings) || 1);
+      const totalGrams = roundMacro(
+        m.items.reduce((sum, it) => sum + (Number(it.grams) || 0), 0)
+      );
+      return {
+        key: `meal-${m.id}`,
+        id: m.id,
+        kind: 'meal' as const,
+        name: m.name,
+        description: m.description ?? '',
+        category: m.category || 'Dinner',
+        servings,
+        imagePath: m.imagePath ?? null,
+        instructions: m.instructions ?? '',
+        authorName: m.authorName || 'SnapCarb Chef',
+        isFeatured: Boolean(m.isFeatured),
+        totalGrams,
+        perServingCalories: Math.round((m.totalCalories || 0) / servings),
+        perServingNetCarbs: roundMacro((m.totalNetCarbs || 0) / servings),
+        perServingTotalCarbs: roundMacro((m.totalCarbs || 0) / servings),
+        perServingFiber: roundMacro((m.totalFiber || 0) / servings),
+        perServingProtein: roundMacro((m.totalProtein || 0) / servings),
+        perServingFat: roundMacro((m.totalFat || 0) / servings),
+        ingredients: m.items.map((it) => ({
+          name: it.name,
+          quantity: it.quantity,
+          unit: it.unit,
+          grams: roundMacro(it.grams || 0),
+          isComposite: Boolean(it.isComposite),
+        })),
+        createdAt: m.createdAt ? String(m.createdAt) : undefined,
+      };
+    });
+
+    const publicComposites = sharedCompositeRows.map((c) => {
+      const comps = compMap.get(c.id) ?? [];
+      const totalGrams = roundMacro(
+        comps.reduce((sum, it) => sum + (Number(it.grams) || 0), 0)
+      );
+      const yieldServings = Math.max(0.5, Number(c.yieldServings) || 1);
+      const servingGrams =
+        totalGrams > 0 ? totalGrams / yieldServings : Math.max(1, Number(c.gramsPerUnit) || 100);
+      const factor = servingGrams / 100;
+      const totalCarbs = roundMacro((c.totalCarbsPer100g || 0) * factor);
+      const fiber = roundMacro(Math.min(totalCarbs, (c.fiberPer100g || 0) * factor));
+      return {
+        key: `composite-${c.id}`,
+        id: c.id,
+        kind: 'composite' as const,
+        name: c.name,
+        description: '',
+        category: c.category || 'Packaged / Quick',
+        servings: yieldServings,
+        imagePath: null,
+        instructions: c.instructions ?? '',
+        authorName: c.isGlobal ? 'SnapCarb' : c.authorName || 'Member',
+        isFeatured: false,
+        totalGrams,
+        perServingCalories: Math.round((c.caloriesPer100g || 0) * factor),
+        perServingNetCarbs: roundMacro(Math.max(0, totalCarbs - fiber)),
+        perServingTotalCarbs: totalCarbs,
+        perServingFiber: fiber,
+        perServingProtein: roundMacro((c.proteinPer100g || 0) * factor),
+        perServingFat: roundMacro((c.fatPer100g || 0) * factor),
+        ingredients: comps.map((it) => ({
+          name: it.name,
+          quantity: it.quantity,
+          unit: it.unit,
+          grams: roundMacro(it.grams || 0),
+          isComposite: Boolean(it.isComposite),
+        })),
+        createdAt: c.createdAt ? String(c.createdAt) : undefined,
+      };
+    });
+
+    const combined = [...publicMeals, ...publicComposites].filter((item) => {
+      if (categoryFilter && categoryFilter !== 'All' && item.category !== categoryFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        item.ingredients.some((i) => i.name.toLowerCase().includes(q))
+      );
+    });
+
+    res.json({ recipes: combined });
+  } catch (error) {
+    console.error('Failed to load public recipes:', error);
+    res.status(500).json({ error: 'Unable to load recipes right now.' });
+  }
 });
 
 apiRouter.use(requireAuth);
@@ -2829,6 +2978,374 @@ apiRouter.post('/ingredients/:id/convert', async (req: AuthRequest, res) => {
     console.error('Failed to convert ingredient:', error);
     const message = error instanceof Error ? error.message : 'Unable to convert ingredient.';
     res.status(500).json({ error: message });
+  }
+});
+
+// Search external websites for recipes (Gemini Google Search grounding)
+apiRouter.post('/recipes/external-search', async (req: AuthRequest, res) => {
+  const controller = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    const query = String(req.body?.query ?? '').trim();
+    if (query.length < 2) {
+      res.status(400).json({ error: 'Enter at least 2 characters to search external sites.' });
+      return;
+    }
+
+    const data = await searchExternalRecipes(query, controller.signal);
+    res.json(data);
+  } catch (error) {
+    if (isAbortError(error) || controller.signal.aborted) {
+      if (!res.writableEnded) {
+        res.status(499).json({ error: 'Search cancelled.' });
+      }
+      return;
+    }
+    const message =
+      error instanceof Error ? error.message : 'Unable to search external recipe sites.';
+    res.status(502).json({ error: message });
+  }
+});
+
+// Parse & preview a recipe from an external URL or pasted text
+apiRouter.post('/recipes/external-import', async (req: AuthRequest, res) => {
+  const controller = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    const dbUser = req.dbUser!;
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const rawText = typeof req.body?.rawText === 'string' ? req.body.rawText.trim() : '';
+
+    if (!rawUrl && !rawText) {
+      res.status(400).json({ error: 'Provide either a recipe URL or pasted recipe text.' });
+      return;
+    }
+
+    const visibleIngs = await db
+      .select({
+        id: ingredients.id,
+        name: ingredients.name,
+        category: ingredients.category,
+        defaultUnit: ingredients.defaultUnit,
+        gramsPerUnit: ingredients.gramsPerUnit,
+        caloriesPer100g: ingredients.caloriesPer100g,
+        proteinPer100g: ingredients.proteinPer100g,
+        fatPer100g: ingredients.fatPer100g,
+        totalCarbsPer100g: ingredients.totalCarbsPer100g,
+        fiberPer100g: ingredients.fiberPer100g,
+      })
+      .from(ingredients)
+      .where(
+        or(
+          eq(ingredients.isShared, true),
+          eq(ingredients.isGlobal, true),
+          eq(ingredients.createdByUserId, dbUser.id)
+        )
+      )
+      .orderBy(asc(ingredients.name));
+
+    const draft = rawUrl
+      ? await importRecipeFromUrl(rawUrl, visibleIngs, controller.signal)
+      : await importRecipeFromText(rawText, null, visibleIngs, controller.signal);
+
+    res.json({ draft });
+  } catch (error) {
+    if (isAbortError(error) || controller.signal.aborted) {
+      if (!res.writableEnded) {
+        res.status(499).json({ error: 'Import cancelled.' });
+      }
+      return;
+    }
+    const message = error instanceof Error ? error.message : 'Unable to import recipe.';
+    const isClientInputErr = /valid http|only http|not allowed|not permitted|restricted network|at least|no ingredients|could not extract|paste the recipe/i.test(
+      message
+    );
+    res.status(isClientInputErr ? 400 : 502).json({ error: message });
+  }
+});
+
+// Commit an imported recipe draft (creates any new ingredients + meal or composite in a single transaction)
+apiRouter.post('/recipes/commit-import', async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const saveAs =
+      String(req.body?.saveAs ?? 'meal').trim().toLowerCase() === 'composite'
+        ? 'composite'
+        : 'meal';
+    const name = String(req.body?.name ?? '').trim().slice(0, 90);
+    if (!name) {
+      res.status(400).json({ error: 'Recipe name is required.' });
+      return;
+    }
+    const description = String(req.body?.description ?? '').trim().slice(0, 300);
+    const instructions = String(req.body?.instructions ?? '').trim().slice(0, 4000);
+    const rawCat = String(req.body?.category ?? '').trim().slice(0, 40);
+    const category =
+      saveAs === 'meal'
+        ? (ALLOWED_MEAL_CATEGORIES as readonly string[]).includes(rawCat)
+          ? rawCat
+          : 'Dinner'
+        : rawCat || 'Packaged / Quick';
+    const servings = Math.max(0.5, Math.min(24, roundMacro(Number(req.body?.servings) || 2)));
+    const isShared = Boolean(req.body?.isShared);
+
+    let imagePath: string | null = null;
+    try {
+      imagePath = validateMealImagePath(req.body?.imageDataUrl);
+    } catch {
+      imagePath = null;
+    }
+
+    const rawIngs = Array.isArray(req.body?.ingredients) ? req.body.ingredients : [];
+    if (rawIngs.length === 0) {
+      res.status(400).json({ error: 'Add at least one ingredient before saving.' });
+      return;
+    }
+    if (rawIngs.length > 40) {
+      res.status(400).json({ error: 'A recipe can include up to 40 ingredients.' });
+      return;
+    }
+
+    // Check community sharing setting if user tries to share
+    let finalShared = isShared;
+    if (finalShared) {
+      const [setting] = await db
+        .select()
+        .from(systemSettings)
+        .where(eq(systemSettings.key, 'app_policy'))
+        .limit(1);
+      if (setting?.valueJson) {
+        try {
+          const parsed = JSON.parse(setting.valueJson) as { allowCommunitySharing?: boolean };
+          if (parsed.allowCommunitySharing === false) {
+            finalShared = false;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const result = await db.transaction(async (tx) => {
+      const resolvedItems: Array<{
+        ingredientId: number;
+        quantity: number;
+        unit: string;
+        macros: ReturnType<typeof computeIngredientMacros>;
+      }> = [];
+      let createdIngredientCount = 0;
+
+      for (const raw of rawIngs) {
+        const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+        const ingName = String(obj.name ?? '').trim().slice(0, 90);
+        if (!ingName) continue;
+
+        const normUnit = normalizeQuantityUnit(obj.unit);
+        const unit = normUnit && ALLOWED_INGREDIENT_UNITS.has(normUnit) ? normUnit : 'g';
+        const quantity = Math.max(0.05, Math.min(50000, roundPrecise(Number(obj.quantity) || 1)));
+
+        let dbIng: typeof ingredients.$inferSelect | undefined;
+        const matchedId = Number(obj.matchedIngredientId);
+        if (Number.isInteger(matchedId) && matchedId > 0) {
+          const [found] = await tx
+            .select()
+            .from(ingredients)
+            .where(
+              and(
+                eq(ingredients.id, matchedId),
+                or(
+                  eq(ingredients.isShared, true),
+                  eq(ingredients.isGlobal, true),
+                  eq(ingredients.createdByUserId, dbUser.id)
+                )
+              )
+            )
+            .limit(1);
+          dbIng = found;
+        }
+
+        if (!dbIng) {
+          const [existingByName] = await tx
+            .select()
+            .from(ingredients)
+            .where(
+              and(
+                ilike(ingredients.name, ingName),
+                or(
+                  eq(ingredients.isShared, true),
+                  eq(ingredients.isGlobal, true),
+                  eq(ingredients.createdByUserId, dbUser.id)
+                )
+              )
+            )
+            .limit(1);
+          dbIng = existingByName;
+        }
+
+        if (!dbIng) {
+          const totalCarbsPer100g = Math.max(0, roundPrecise(Number(obj.totalCarbsPer100g) || 0));
+          const fiberPer100g = Math.max(
+            0,
+            Math.min(totalCarbsPer100g, roundPrecise(Number(obj.fiberPer100g) || 0))
+          );
+          const gramsPerUnit = Math.max(
+            0.1,
+            roundMacro(Number(obj.gramsPerUnit) || (unit === 'g' ? 1 : 30))
+          );
+          const ingCat = String(obj.category ?? 'Packaged / Quick').trim().slice(0, 40) || 'Packaged / Quick';
+          const [inserted] = await tx
+            .insert(ingredients)
+            .values({
+              createdByUserId: dbUser.id,
+              name: ingName,
+              category: ingCat,
+              defaultUnit: unit,
+              gramsPerUnit,
+              servingLabel: unit === 'g' ? '100 g' : `1 ${unit} (${gramsPerUnit} g)`,
+              caloriesPer100g: Math.max(0, roundPrecise(Number(obj.caloriesPer100g) || 0)),
+              proteinPer100g: Math.max(0, roundPrecise(Number(obj.proteinPer100g) || 0)),
+              fatPer100g: Math.max(0, roundPrecise(Number(obj.fatPer100g) || 0)),
+              totalCarbsPer100g,
+              fiberPer100g,
+              isGlobal: false,
+              isShared: finalShared,
+              isComposite: false,
+              yieldServings: 1,
+              instructions: '',
+            })
+            .returning();
+          dbIng = inserted;
+          createdIngredientCount += 1;
+        }
+
+        const macros = computeIngredientMacros(dbIng, quantity, unit);
+        resolvedItems.push({
+          ingredientId: dbIng.id,
+          quantity,
+          unit,
+          macros,
+        });
+      }
+
+      if (resolvedItems.length === 0) {
+        throw new Error('Add at least one valid ingredient before saving.');
+      }
+
+      const totals = sumMacros(resolvedItems.map((r) => r.macros));
+
+      if (saveAs === 'composite') {
+        if (totals.grams <= 0) {
+          throw new Error('Total weight must be greater than 0 grams for a composite recipe.');
+        }
+        const factor = 100 / totals.grams;
+        const totalCarbsPer100g = roundPrecise(Math.max(0, totals.totalCarbs * factor));
+        const fiberPer100g = roundPrecise(
+          Math.max(0, Math.min(totalCarbsPer100g, totals.fiber * factor))
+        );
+        const gramsPerUnit = Math.max(0.1, roundMacro(totals.grams / servings));
+
+        const [createdIng] = await tx
+          .insert(ingredients)
+          .values({
+            createdByUserId: dbUser.id,
+            name,
+            category,
+            defaultUnit: 'serving',
+            gramsPerUnit,
+            servingLabel: `1 serving (${gramsPerUnit} g)`,
+            caloriesPer100g: roundPrecise(Math.max(0, totals.calories * factor)),
+            proteinPer100g: roundPrecise(Math.max(0, totals.protein * factor)),
+            fatPer100g: roundPrecise(Math.max(0, totals.fat * factor)),
+            totalCarbsPer100g,
+            fiberPer100g,
+            isGlobal: false,
+            isShared: finalShared,
+            isComposite: true,
+            yieldServings: servings,
+            instructions: [description, instructions].filter(Boolean).join('\n\n').slice(0, 4000),
+          })
+          .returning();
+
+        await tx.insert(ingredientComponents).values(
+          resolvedItems.map((r) => ({
+            parentIngredientId: createdIng.id,
+            componentIngredientId: r.ingredientId,
+            quantity: r.quantity,
+            unit: r.unit,
+            grams: r.macros.grams,
+          }))
+        );
+
+        return { saveAs: 'composite' as const, id: createdIng.id, createdIngredientCount };
+      }
+
+      const [createdMeal] = await tx
+        .insert(meals)
+        .values({
+          userId: dbUser.id,
+          name,
+          description,
+          instructions,
+          imagePath,
+          category,
+          servings: Math.max(0.5, Math.min(20, servings)),
+          isShared: finalShared,
+          shareCode: generateShareCode(),
+          totalCalories: totals.calories,
+          totalProtein: totals.protein,
+          totalFat: totals.fat,
+          totalCarbs: totals.totalCarbs,
+          totalFiber: totals.fiber,
+          totalNetCarbs: totals.netCarbs,
+        })
+        .returning();
+
+      await tx.insert(mealIngredients).values(
+        resolvedItems.map((r) => ({
+          mealId: createdMeal.id,
+          ingredientId: r.ingredientId,
+          quantity: r.quantity,
+          unit: r.unit,
+          grams: r.macros.grams,
+        }))
+      );
+
+      return { saveAs: 'meal' as const, mealRow: createdMeal, createdIngredientCount };
+    });
+
+    logPm2(
+      'INFO',
+      'MEAL',
+      `Imported external ${result.saveAs} recipe "${name}" by ${dbUser.email}`,
+      { createdIngredientCount: result.createdIngredientCount }
+    );
+
+    if (result.saveAs === 'composite') {
+      const hydratedIng = await hydrateIngredientForUser(result.id, dbUser);
+      res.status(201).json({
+        saveAs: 'composite',
+        ingredient: hydratedIng,
+        createdIngredientCount: result.createdIngredientCount,
+      });
+      return;
+    }
+
+    const [hydratedMeal] = await hydrateMeals([result.mealRow]);
+    res.status(201).json({
+      saveAs: 'meal',
+      meal: hydratedMeal,
+      createdIngredientCount: result.createdIngredientCount,
+    });
+  } catch (error) {
+    console.error('Failed to commit imported recipe:', error);
+    const message = error instanceof Error ? error.message : 'Unable to save imported recipe.';
+    res.status(400).json({ error: message });
   }
 });
 

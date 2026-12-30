@@ -3,6 +3,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import {
   ArrowLeft,
   BarChart3,
+  BookOpen,
   CalendarCheck,
   ChefHat,
   Globe,
@@ -31,6 +32,7 @@ import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { GoalsView } from './components/GoalsView.tsx';
 import { ProfileView } from './components/ProfileView.tsx';
 import { AdminView } from './components/AdminView.tsx';
+import { RecipesStudioView } from './components/RecipesStudioView.tsx';
 import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import type {
@@ -39,6 +41,9 @@ import type {
   ConvertFoodResult,
   ConvertTargetType,
   DailyLogEntry,
+  ExternalRecipeSearchResult,
+  ImportedRecipeDraft,
+  ImportedRecipeIngredientDraft,
   Ingredient,
   IngredientLookupResult,
   IngredientPayload,
@@ -63,6 +68,12 @@ function isAdminRouteUrl(): boolean {
   return p === '/admin' || p.startsWith('/admin/');
 }
 
+function isRecipesRouteUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  const p = window.location.pathname.replace(/\/+/g, '/').toLowerCase();
+  return p === '/recipes' || p.startsWith('/recipes/');
+}
+
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [isSignedIn, setIsSignedIn] = useState(false);
@@ -80,6 +91,7 @@ export default function App() {
   const [networkBlockedMsg, setNetworkBlockedMsg] = useState<string | null>(null);
   const [adminAccessPermitted, setAdminAccessPermitted] = useState(true);
   const [onAdminRoute, setOnAdminRoute] = useState<boolean>(() => isAdminRouteUrl());
+  const [onRecipesRoute, setOnRecipesRoute] = useState<boolean>(() => isRecipesRouteUrl());
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('today');
   const [selectedDate, setSelectedDate] = useState<string>(todayIso());
@@ -217,8 +229,22 @@ export default function App() {
   const loadWorkspaceRef = useRef(loadWorkspace);
   loadWorkspaceRef.current = loadWorkspace;
 
+  const navigateTo = useCallback((path: string) => {
+    if (typeof window !== 'undefined' && window.location.pathname !== path) {
+      window.history.pushState({}, '', path);
+    }
+    setOnAdminRoute(isAdminRouteUrl());
+    setOnRecipesRoute(isRecipesRouteUrl());
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0 });
+    }
+  }, []);
+
   useEffect(() => {
-    const syncRoute = () => setOnAdminRoute(isAdminRouteUrl());
+    const syncRoute = () => {
+      setOnAdminRoute(isAdminRouteUrl());
+      setOnRecipesRoute(isRecipesRouteUrl());
+    };
     window.addEventListener('popstate', syncRoute);
     return () => window.removeEventListener('popstate', syncRoute);
   }, []);
@@ -807,6 +833,75 @@ export default function App() {
     return data.meal ?? null;
   };
 
+  const handleSearchExternalRecipes = async (
+    query: string,
+    signal?: AbortSignal
+  ): Promise<{ results: ExternalRecipeSearchResult[] }> => {
+    const res = await authFetch('/api/recipes/external-search', {
+      method: 'POST',
+      body: JSON.stringify({ query }),
+      signal,
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || 'Could not search external recipe sites.');
+    }
+    return { results: Array.isArray(body.results) ? body.results : [] };
+  };
+
+  const handleParseExternalRecipe = async (
+    payload: { url?: string; rawText?: string },
+    signal?: AbortSignal
+  ): Promise<ImportedRecipeDraft> => {
+    const res = await authFetch('/api/recipes/external-import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      signal,
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || 'Could not import recipe from that source.');
+    }
+    return body.draft as ImportedRecipeDraft;
+  };
+
+  const handleCommitImportedRecipe = async (payload: {
+    saveAs: 'meal' | 'composite';
+    name: string;
+    description: string;
+    category: string;
+    servings: number;
+    instructions: string;
+    imageDataUrl: string | null;
+    isShared: boolean;
+    ingredients: ImportedRecipeIngredientDraft[];
+  }): Promise<{
+    saveAs: 'meal' | 'composite';
+    meal?: Meal;
+    ingredient?: Ingredient;
+    createdIngredientCount: number;
+  }> => {
+    const res = await authFetch('/api/recipes/commit-import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(body.error || 'Could not save imported recipe.');
+    }
+
+    const [ingRes, mealsRes, sharedRes] = await Promise.all([
+      authFetch('/api/ingredients'),
+      authFetch('/api/meals'),
+      authFetch('/api/meals/shared'),
+    ]);
+    if (ingRes.ok) setIngredients((await ingRes.json()).ingredients ?? []);
+    if (mealsRes.ok) setMeals((await mealsRes.json()).meals ?? []);
+    if (sharedRes.ok) setSharedMeals((await sharedRes.json()).meals ?? []);
+
+    return body;
+  };
+
   const handleSaveGoals = async (nextGoals: MacroGoals) => {
     const res = await authFetch('/api/goals', {
       method: 'PUT',
@@ -839,6 +934,55 @@ export default function App() {
     );
   }
 
+  // Dedicated /recipes showcase & maintenance studio (no tracking pages)
+  if (onRecipesRoute && !networkBlockedMsg) {
+    if (isSignedIn && !userProfile) {
+      return (
+        <div className="min-h-screen bg-[#F6FAF7] flex items-center justify-center p-4">
+          <div className="max-w-md w-full bg-white rounded-3xl border border-[#E2EBE4] p-8 text-center space-y-4">
+            <p className="text-sm text-[#476355]">
+              {authError || 'Preparing SnapCarb Recipes...'}
+            </p>
+            {authError && (
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="min-h-[42px] px-4 rounded-xl bg-[#132A20] text-white text-xs font-semibold cursor-pointer"
+              >
+                Return to Sign In
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <RecipesStudioView
+        isSignedIn={isSignedIn}
+        userProfile={userProfile}
+        meals={meals}
+        sharedMeals={sharedMeals}
+        ingredients={ingredients}
+        allowCommunitySharing={allowCommunitySharing}
+        onBackToTracker={() => navigateTo('/')}
+        onSignOut={handleSignOut}
+        onSaveMeal={handleSaveMeal}
+        onDeleteMeal={handleDeleteMeal}
+        onToggleShare={handleToggleShare}
+        onSaveIngredient={handleSaveIngredient}
+        onDeleteIngredient={handleDeleteIngredient}
+        onLookupIngredient={handleLookupIngredient}
+        onLookupBarcode={handleLookupBarcode}
+        onParseNutritionLabel={handleParseNutritionLabel}
+        onConvertFood={handleConvertFood}
+        onSearchExternalRecipes={handleSearchExternalRecipes}
+        onParseExternalRecipe={handleParseExternalRecipe}
+        onCommitImportedRecipe={handleCommitImportedRecipe}
+      />
+    );
+  }
+
   if (!isSignedIn) {
     return (
       <LandingView
@@ -848,6 +992,7 @@ export default function App() {
         onLocalLogin={handleLocalLogin}
         onLocalRegister={handleLocalRegister}
         onGoogleSignIn={handleGoogleSignIn}
+        onOpenRecipes={() => navigateTo('/recipes')}
         authError={authError}
         signingIn={signingIn}
       />
@@ -1050,6 +1195,17 @@ export default function App() {
                 </button>
               );
             })}
+            <a
+              href="/recipes"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateTo('/recipes');
+              }}
+              className="w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-semibold text-[#476355] hover:bg-[#F6FAF7] hover:text-[#132A20] transition-colors"
+            >
+              <BookOpen className="w-4 h-4 shrink-0" />
+              <span className="whitespace-nowrap">Recipes Studio</span>
+            </a>
             {isAdmin && (
               <a
                 href="/admin"
@@ -1101,6 +1257,17 @@ export default function App() {
           </div>
           <div className="flex items-center gap-2">
             <PWAInstallButton compact />
+            <a
+              href="/recipes"
+              onClick={(e) => {
+                e.preventDefault();
+                navigateTo('/recipes');
+              }}
+              className="min-h-[38px] px-2.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1 bg-[#EDF5EF] text-[#15803D] hover:bg-[#DCFCE7]"
+            >
+              <BookOpen className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Recipes</span>
+            </a>
             {isAdmin && (
               <a
                 href="/admin"
